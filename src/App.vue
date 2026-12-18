@@ -170,6 +170,7 @@ function loadPersisted(){
     const initial = loadPersisted() || seed();
     const pals = reactive(initial.pals);
     const visits = reactive(initial.visits);
+    visits.splice(0, visits.length, ...dedupeVisits(visits));
     const partners = reactive(initial.partners);
     const elders = reactive(initial.elders && initial.elders.length ? initial.elders : seed().elders);
     const familyMembers = reactive(initial.familyMembers && initial.familyMembers.length ? initial.familyMembers : seed().familyMembers);
@@ -292,6 +293,8 @@ function loadPersisted(){
     const couponInput = ref('');
     const coupon = reactive({ applied:null, msg:'', error:false });
     const bookingError = ref('');
+    let lastBookingKey = '';
+    let lastBookingTime = 0;
     const selectedService = computed(()=> serviceById(booking.serviceId));
     const bookingCalc = computed(()=>{
       const base = selectedService.value.price;
@@ -318,6 +321,12 @@ function loadPersisted(){
       bookingError.value = '';
       if(!booking.date || !booking.time || !booking.local.trim()){ bookingError.value='Preencha data, horário e local.'; return; }
       if(!booking.palId){ bookingError.value='Escolha um acompanhante verificado.'; return; }
+      const bookingKey = [booking.serviceId, booking.date, booking.time, booking.local.trim(), booking.palId].join('|');
+      const nowMs = Date.now();
+      const alreadyThere = visits.some(v=>v.client==='Mariana' && ['aguardando','confirmada'].indexOf(v.status)>=0 && [v.serviceId, v.date, v.time, v.local, v.palId].join('|')===bookingKey);
+      if(bookingKey===lastBookingKey && nowMs-lastBookingTime<5000){ bookingError.value='Esse agendamento acabou de ser criado — evite enviar duas vezes.'; return; }
+      if(alreadyThere){ bookingError.value='Já existe uma visita igual agendada (mesmo serviço, data, horário, local e acompanhante).'; return; }
+      lastBookingKey = bookingKey; lastBookingTime = nowMs;
       const pal = palById(booking.palId);
       const svc = selectedService.value;
       const v = mkVisit({
@@ -745,6 +754,26 @@ function loadPersisted(){
       catch(e){ showToast('Selecione o texto do resumo e copie manualmente.'); }
     }
 
+    function dedupeVisits(list){
+      const seen = new Map();
+      for(const v of list){
+        const k = [v.client, v.serviceId, v.date, v.time, v.palId, v.local, v.obs||'', v.status].join('|');
+        if(!seen.has(k)) seen.set(k, v);
+      }
+      return [...seen.values()];
+    }
+
+    const visitCategories = [
+      { key:'em_andamento', icon:'📍', title:'Em andamento agora', hint:'acompanhante está com a Dona Helena neste momento' },
+      { key:'aguardando', icon:'⏳', title:'Aguardando aceite', hint:'na fila do acompanhante' },
+      { key:'confirmada', icon:'✅', title:'Confirmadas', hint:'próximas visitas garantidas' },
+      { key:'concluida', icon:'✔️', title:'Concluídas', hint:'relatórios e avaliações' },
+    ];
+    function visitsOfCategory(key){
+      const list = familiarVisits.value.filter(v=>v.status===key);
+      return list.sort((a,b)=> key==='concluida' ? (b.date+b.time).localeCompare(a.date+a.time) : (a.date+a.time).localeCompare(b.date+b.time));
+    }
+
     function approvePal(p){
       p.checks.entrevista = true;
       p.status = 'aprovado';
@@ -819,8 +848,8 @@ async function loadFromSupabase(fromRealtime){
     else if(!fromRealtime){ for(const ed of elders) await persistElder(ed); }
     if(f && f.length) replaceArray(familyMembers, f.map(mapMemberFromDb));
     else if(!fromRealtime){ for(const m of familyMembers) await persistMember(m); }
-    if(v && v.length) replaceArray(visits, v.map(mapVisitFromDb));
-    else if(!fromRealtime){ for(const vis of visits) await persistVisit(vis); }
+    if(v && v.length) replaceArray(visits, dedupeVisits(v.map(mapVisitFromDb)));
+    else if(!fromRealtime){ for(const vis of dedupeVisits(visits)) await persistVisit(vis); }
     supabaseSynced.value = true;
     subscribeRealtime();
     console.log('[Ta Perto] Supabase conectado e sincronizado ✓');
@@ -1047,8 +1076,8 @@ onMounted(function(){ loadFromSupabase(false); })
         </div>
       </div>
 
-      <div class="grid lg:grid-cols-5 gap-6 mt-6 items-start">
-        <form @submit.prevent="submitBooking" class="lg:col-span-3 bg-white rounded-[24px] shadow-soft border border-slate-100 p-5 sm:p-7">
+      <div class="grid lg:grid-cols-12 gap-6 mt-6 items-start">
+        <form @submit.prevent="submitBooking" class="lg:col-span-12 bg-white rounded-[24px] shadow-soft border border-slate-100 p-5 sm:p-7">
           <h2 class="font-display text-2xl font-bold text-brand-900">Agendar uma visita</h2>
           <p class="text-sm text-slate-500 mt-1">Em menos de 1 minuto. Você acompanha tudo em tempo real abaixo.</p>
 
@@ -1086,7 +1115,7 @@ onMounted(function(){ loadFromSupabase(false); })
 
           <p class="font-bold text-sm mt-7 mb-2.5">3 · Cupom de parceiro <span class="font-medium text-slate-400">(opcional)</span></p>
           <div class="flex gap-2">
-            <input v-model="couponInput" @keyup.enter.prevent="applyCoupon" placeholder="Ex.: ODONTO20" class="flex-1 min-w-0 uppercase rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none font-semibold tracking-wide">
+            <input v-model="couponInput" @keydown.enter.prevent="applyCoupon" placeholder="Ex.: ODONTO20" class="flex-1 min-w-0 uppercase rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none font-semibold tracking-wide">
             <button type="button" @click="applyCoupon" class="bg-brand-700 hover:bg-brand-800 text-white font-bold px-5 rounded-xl">Aplicar</button>
             <button v-if="coupon.applied" type="button" @click="clearCoupon" class="text-slate-400 hover:text-slate-600 px-2 font-bold">✕</button>
           </div>
@@ -1094,7 +1123,7 @@ onMounted(function(){ loadFromSupabase(false); })
           <p class="text-xs text-slate-400 mt-1.5">Dica da demo: clínicas parceiras em Dourados — <button type="button" @click="couponInput='ODONTO20';applyCoupon()" class="font-bold text-brand-700 underline">ODONTO20</button>, VISAO15 e LAB10.</p>
 
           <p class="font-bold text-sm mt-7 mb-2.5">4 · Quem vai acompanhar a Dona Helena?</p>
-          <div class="grid sm:grid-cols-2 gap-3">
+          <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             <label v-for="p in orderedApprovedPals" :key="p.id" class="cursor-pointer">
               <input type="radio" v-model="booking.palId" :value="p.id" class="peer sr-only">
               <div class="h-full rounded-2xl border-2 p-4 transition peer-checked:border-brand-600 peer-checked:bg-brand-50 border-slate-200 hover:border-teal-300">
@@ -1130,13 +1159,20 @@ onMounted(function(){ loadFromSupabase(false); })
           <p class="text-center text-xs text-slate-400 mt-3">Ao agendar, o pedido aparece no radar do acompanhante escolhido. Troque para o painel dele no topo para aceitar.</p>
         </form>
 
-        <div class="lg:col-span-2">
+        <div class="lg:col-span-12 min-w-0">
           <div class="flex items-baseline justify-between gap-3 px-1">
             <h2 class="font-display text-2xl font-bold text-brand-900">Minhas visitas</h2>
             <span class="text-xs font-bold text-slate-400 uppercase tracking-wide">tempo real</span>
           </div>
-          <div class="space-y-4 mt-4">
-            <article v-for="v in familiarVisits" :key="v.id" class="bg-white rounded-[22px] border border-slate-100 shadow-soft p-5 pop">
+          <div class="mt-4 space-y-8">
+            <section v-for="cat in visitCategories" :key="cat.key" v-show="visitsOfCategory(cat.key).length">
+              <div class="flex flex-wrap items-baseline gap-x-2.5 gap-y-1 px-1">
+                <h3 class="font-display text-lg font-bold text-brand-900">{{ cat.icon }} {{ cat.title }}</h3>
+                <span class="text-[11px] font-extrabold bg-brand-700 text-white px-2 py-1 rounded-full">{{ visitsOfCategory(cat.key).length }}</span>
+                <span class="text-xs text-slate-400">{{ cat.hint }}</span>
+              </div>
+              <div class="grid gap-4 mt-3 md:grid-cols-2 xl:grid-cols-3 items-start">
+                <article v-for="v in visitsOfCategory(cat.key)" :key="v.id" class="bg-white rounded-[22px] border border-slate-100 shadow-soft p-5 pop">
               <div class="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <p class="font-extrabold leading-snug">{{ serviceName(v.serviceId) }}</p>
@@ -1228,6 +1264,9 @@ onMounted(function(){ loadFromSupabase(false); })
                 </template>
               </div>
             </article>
+              </div>
+            </section>
+          
             <p v-if="!familiarVisits.length" class="text-sm text-slate-400 bg-white rounded-2xl p-6 text-center">Nenhuma visita ainda. Agende a primeira ao lado. 💚</p>
           </div>
 
