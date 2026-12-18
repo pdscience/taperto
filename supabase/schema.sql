@@ -1,0 +1,133 @@
+-- Ta Perto — schema inicial (rode no SQL Editor do Supabase)
+--reflete o modelo atual do prototipo: services, companions, partners,
+-- elder_profiles, family_members, visits (timeline/expenses/checklist/recurrence em jsonb).
+-- RLS liberado para anon/authenticated apenas para a demo; endurecer antes de producao.
+
+create table if not exists public.services (
+  id text primary key,
+  name text not null,
+  duration text not null,
+  price numeric not null
+);
+
+create table if not exists public.companions (
+  id text primary key,
+  name text not null,
+  age int,
+  bairro text,
+  dist_km numeric,
+  color text,
+  bio text,
+  rating numeric default 0,
+  rating_count int default 0,
+  status text default 'pendente',
+  favorite boolean default false,
+  checks jsonb default '{}'::jsonb
+);
+
+create table if not exists public.partners (
+  id text primary key,
+  name text not null,
+  bairro text,
+  icon text,
+  coupon text unique not null,
+  pct int not null,
+  indications int default 0
+);
+
+create table if not exists public.elder_profiles (
+  elder text primary key,
+  age int,
+  bairro text,
+  mobilidade text,
+  rotina text,
+  preferencias text,
+  cuidados text,
+  casa text,
+  contatos jsonb default '[]'::jsonb
+);
+
+create table if not exists public.family_members (
+  id text primary key,
+  name text not null,
+  relation text,
+  role text default 'secundario',
+  status text default 'convite',
+  color text,
+  contact text,
+  perms jsonb default '{}'::jsonb
+);
+
+create table if not exists public.visits (
+  id text primary key,
+  client text,
+  elder text,
+  elder_age int,
+  bairro text,
+  dist_km numeric,
+  local text,
+  obs text default '',
+  coupon_code text default '',
+  status text default 'aguardando',
+  service_id text references public.services(id),
+  pal_id text references public.companions(id),
+  base numeric,
+  discount_pct numeric default 0,
+  total numeric,
+  fee numeric,
+  payout numeric,
+  pin text,
+  checkin_at text default '',
+  concluded_at text default '',
+  checkin_ts bigint,
+  concluded_ts bigint,
+  checkin_geo jsonb,
+  checkout_geo jsonb,
+  report text default '',
+  rating int default 0,
+  timeline jsonb default '[]'::jsonb,
+  expenses jsonb default '[]'::jsonb,
+  checklist jsonb default '{}'::jsonb,
+  recurrence jsonb,
+  visit_date date,
+  visit_time text,
+  created_at timestamptz default now()
+);
+
+alter table public.services enable row level security;
+alter table public.companions enable row level security;
+alter table public.partners enable row level security;
+alter table public.elder_profiles enable row level security;
+alter table public.family_members enable row level security;
+alter table public.visits enable row level security;
+
+do $$
+declare t text;
+begin
+  foreach t in array array['services','companions','partners','elder_profiles','family_members','visits']
+  loop
+    execute format('drop policy if exists demo_all on public.%I', t);
+    execute format('create policy demo_all on public.%I for all to anon, authenticated using (true) with check (true)', t);
+  end loop;
+end $$;
+
+alter publication supabase_realtime add table public.visits;
+
+insert into public.services (id, name, duration, price) values
+  ('visita', 'Visita Avulsa', '2 horas', 100),
+  ('consulta', 'Acomp. Consulta / Exame', '3 horas', 140),
+  ('plano', 'Plano Mensal Essencial', '4 x 2 horas', 360)
+on conflict (id) do nothing;
+
+insert into public.companions (id, name, age, bairro, dist_km, color, bio, rating, rating_count, status, favorite, checks) values
+  ('camila', 'Camila Souza', 24, 'Jardim América', 1.4, 'bg-teal-600', 'Estudante de Psicologia · ótima com tecnologia e celular', 4.9, 47, 'aprovado', true, '{"rg":true,"antecedentes":true,"entrevista":true}'::jsonb),
+  ('julia', 'Júlia Mendes', 21, 'Vila Rosa', 2.6, 'bg-rose-500', 'Estudante de Serviço Social · paciente e organizada', 4.8, 31, 'aprovado', false, '{"rg":true,"antecedentes":true,"entrevista":true}'::jsonb),
+  ('rafael', 'Rafael Lima', 32, 'Centro', 3.1, 'bg-indigo-600', 'Motorista e acompanhante experiente · pontual', 4.9, 58, 'aprovado', false, '{"rg":true,"antecedentes":true,"entrevista":true}'::jsonb),
+  ('luana', 'Luana Ferreira', 26, 'Parque dos Ipês', 4.0, 'bg-sky-600', 'Atendimento ao público · boa com tecnologia', 5.0, 0, 'pendente', false, '{"rg":true,"antecedentes":true,"entrevista":false}'::jsonb)
+on conflict (id) do nothing;
+
+insert into public.partners (id, name, bairro, icon, coupon, pct, indications) values
+  ('p1', 'Dourados Odontologia', 'Centro', '🦷', 'ODONTO20', 20, 18),
+  ('p2', 'Clínica Visão Total', 'Jardim América', '👁️', 'VISAO15', 15, 11),
+  ('p3', 'LabSaúde Dourados', 'Vila Progresso', '🧪', 'LAB10', 10, 9)
+on conflict (id) do nothing;
