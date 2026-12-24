@@ -111,7 +111,17 @@ begin
   end loop;
 end $$;
 
-alter publication supabase_realtime add table public.visits;
+do $
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public'
+      and tablename = 'visits'
+  ) then
+    alter publication supabase_realtime add table public.visits;
+  end if;
+end $;
 
 insert into public.services (id, name, duration, price) values
   ('visita', 'Visita Avulsa', '2 horas', 100),
@@ -130,4 +140,74 @@ insert into public.partners (id, name, bairro, icon, coupon, pct, indications) v
   ('p1', 'Dourados Odontologia', 'Centro', '🦷', 'ODONTO20', 20, 18),
   ('p2', 'Clínica Visão Total', 'Jardim América', '👁️', 'VISAO15', 15, 11),
   ('p3', 'LabSaúde Dourados', 'Vila Progresso', '🧪', 'LAB10', 10, 9)
+on conflict (id) do nothing;
+
+-- ============================================================
+-- Trigger: cria automaticamente a linha em profiles ao cadastrar
+-- um usuário em auth.users (papel padrão 'familia').
+-- Para outro papel na criação, envie nos metadados do cadastro:
+--   options: { data: { role: 'admin' } }  (ou 'pal')
+-- Rode este bloco no SQL Editor do Supabase.
+-- ============================================================
+
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer set search_path = public
+as $$
+declare
+  v_role text := coalesce(new.raw_user_meta_data ->> 'role', 'familia');
+begin
+  if v_role not in ('admin', 'pal', 'familia') then
+    v_role := 'familia';
+  end if;
+  insert into public.profiles (user_id, role, display_name)
+  values (
+    new.id,
+    v_role,
+    coalesce(new.raw_user_meta_data ->> 'display_name', split_part(new.email, '@', 1))
+  )
+  on conflict (user_id) do nothing;
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+-- Backfill: garante a linha do usuario ja criado manualmente
+insert into public.profiles (user_id, role, display_name)
+select id, 'admin', 'Disney Juca'
+from auth.users
+where email = 'odisney.juca@gmail.com'
+on conflict (user_id) do update
+set role = excluded.role, display_name = excluded.display_name;
+
+-- ============================================================
+-- Planos editaveis (Admin) — rode no SQL Editor do Supabase.
+-- ============================================================
+create table if not exists public.plans (
+  id text primary key,
+  name text not null,
+  desc text default '',
+  price_visita numeric not null default 0,
+  price_consulta numeric not null default 0,
+  visits int not null default 0,
+  unit text default '',
+  tag text default '',
+  sort_order int default 0
+);
+alter table public.plans enable row level security;
+drop policy if exists read_all on public.plans;
+drop policy if exists write_admin on public.plans;
+create policy read_all on public.plans for select to anon, authenticated using (true);
+create policy write_admin on public.plans for all to authenticated
+  using (exists (select 1 from public.profiles p where p.user_id = auth.uid() and p.role = 'admin'))
+  with check (exists (select 1 from public.profiles p where p.user_id = auth.uid() and p.role = 'admin'));
+insert into public.plans (id, name, desc, price_visita, price_consulta, visits, unit, tag, sort_order) values
+  ('avulso', 'Avulso', 'Para quando precisar, sem compromisso mensal.', 100, 140, 0, 'por visita', 'sem mensalidade', 1),
+  ('essencial', 'Plano Mensal Essencial', '4 visitas de 2h no mês, mesmo Pal reservado no dia/horário fixo.', 90, 110, 4, '/ mês', 'mais escolhido', 2),
+  ('familia', 'Família', '6 visitas/mês (consulte também por 3h) + até 3 familiares acompanhando relatórios.', 79, 99, 6, '/ mês', 'para irmãos acompanharem', 3)
 on conflict (id) do nothing;

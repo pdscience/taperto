@@ -1,5 +1,5 @@
 <script setup>
-import { ref, reactive, computed, watch, onMounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted, nextTick } from 'vue'
 import { supabase } from './utils/supabase'
 
 const STORAGE_KEY = 'ta-perto-v6';
@@ -42,6 +42,7 @@ function mkVisit(o){
   }
   return v;
 }
+function seedPhotoFor(id){ const m={camila:'https://i.pravatar.cc/160?img=47',julia:'https://i.pravatar.cc/160?img=44',rafael:'https://i.pravatar.cc/160?img=12',luana:'https://i.pravatar.cc/160?img=32'}; return m[id]||''; }
 function simCoordsFor(v){
   // Dourados/MS (-22.2211, -54.8060) + deslocamento determinístico pela distância/local
   let h=0; const s=String((v&&v.id||'')+(v&&v.local||''));
@@ -55,19 +56,20 @@ function simCoordsFor(v){
 
 function seed(){
   const pals = [
-    { id:'camila', name:'Camila Souza', age:24, bairro:'Jardim América', distKm:1.4, color:'bg-teal-600',
+    { id:'camila', name:'Camila Souza', age:24, bairro:'Jardim América', distKm:1.4, color:'bg-teal-600', photo:'https://i.pravatar.cc/160?img=47',
       bio:'Estudante de Psicologia · ótima com tecnologia e celular · adora conversar e jogar dominó.',
       rating:4.9, ratingCount:47, status:'aprovado', favorite:true, checks:{rg:true, antecedentes:true, entrevista:true} },
-    { id:'julia', name:'Júlia Mendes', age:21, bairro:'Vila Rosa', distKm:2.6, color:'bg-rose-500',
+    { id:'julia', name:'Júlia Mendes', age:21, bairro:'Vila Rosa', distKm:2.6, color:'bg-rose-500', photo:'https://i.pravatar.cc/160?img=44',
       bio:'Estudante de Serviço Social · paciente, organizada e boa companhia em consultas.',
       rating:4.8, ratingCount:31, status:'aprovado', checks:{rg:true, antecedentes:true, entrevista:true} },
-    { id:'rafael', name:'Rafael Lima', age:32, bairro:'Centro', distKm:3.1, color:'bg-indigo-600',
+    { id:'rafael', name:'Rafael Lima', age:32, bairro:'Centro', distKm:3.1, color:'bg-indigo-600', photo:'https://i.pravatar.cc/160?img=12',
       bio:'Motorista e acompanhante experiente · pontual, calmo e conhece todas as clínicas da cidade.',
       rating:4.9, ratingCount:58, status:'aprovado', checks:{rg:true, antecedentes:true, entrevista:true} },
-    { id:'luana', name:'Luana Ferreira', age:26, bairro:'Parque dos Ipês', distKm:4.0, color:'bg-sky-600',
+    { id:'luana', name:'Luana Ferreira', age:26, bairro:'Parque dos Ipês', distKm:4.0, color:'bg-sky-600', photo:'https://i.pravatar.cc/160?img=32',
       bio:'Profissional de atendimento ao público · boa com tecnologia e passeios no parque.',
       rating:5.0, ratingCount:0, status:'pendente', checks:{rg:true, antecedentes:true, entrevista:false} },
   ];
+  pals.forEach(function(p){ p.checks = Object.assign({rg:false,antecedentes:false,entrevista:false,blocked:false,online:true}, p.checks||{}); });;
   const visits = [
     mkVisit({ id:'v1', serviceId:'consulta', base:140, palId:'camila', status:'aguardando',
       date:offsetDate(1), time:'09:00', local:'Clínica Dourados Odontologia', bairro:'Jardim América', distKm:1.4,
@@ -175,13 +177,62 @@ function loadPersisted(){
     const elders = reactive(initial.elders && initial.elders.length ? initial.elders : seed().elders);
     const familyMembers = reactive(initial.familyMembers && initial.familyMembers.length ? initial.familyMembers : seed().familyMembers);
 
-    const view = ref('familiar');
+    const uiPref = reactive({ view:'familiar', collapsed:{ em_andamento:false, aguardando:true, confirmada:true, concluida:true } });
+    try { const raw = localStorage.getItem('ta-perto-ui'); if(raw){ const d = JSON.parse(raw); if(d.view) uiPref.view = d.view; if(d.collapsed) Object.assign(uiPref.collapsed, d.collapsed); } } catch(e){}
+    const user = ref(null);
+    const showLogin = ref(false);
+    const loginForm = reactive({ email:'', password:'' });
+    const loginError = ref('');
+    const notifPanel = ref(false);
+    const notifications = reactive([]);
+    const NOTIF_KEY = 'ta-perto-notif';
+    try { const raw = localStorage.getItem(NOTIF_KEY); if(raw) notifications.splice(0, notifications.length, ...JSON.parse(raw)); } catch(e){}
+    function persistNotif(){ try { localStorage.setItem(NOTIF_KEY, JSON.stringify(notifications.slice(0, 60))); } catch(e){} }
+    function pushNotif(title, body){
+      const role = uiPref.view === 'admin' ? 'admin' : (uiPref.view === 'pal' ? 'pal' : 'familia');
+      notifications.unshift({ id:'n'+Date.now()+Math.floor(Math.random()*999), role, title, body, time: nowTime(), read:false });
+      persistNotif();
+    }
+    const unreadCount = computed(()=> notifications.filter(function(n){ return !n.read; }).length);
+    function markAllRead(){ notifications.forEach(function(n){ n.read = true; }); persistNotif(); }
+    async function supabaseLogin(){
+      loginError.value = '';
+      const email = loginForm.email.trim(), pw = loginForm.password;
+      if(!email || !pw){ loginError.value = 'Informe e-mail e senha.'; return; }
+      try {
+        const { data, error } = await supabase.auth.signInWithPassword({ email, password: pw });
+        if(error) throw error;
+        user.value = data.user;
+        showLogin.value = false; loginForm.password = '';
+        showToast('Bem-vindo(a), ' + email + '! 🔐');
+      } catch(e){ loginError.value = 'Não foi possível entrar: ' + (e.message || 'verifique e-mail/senha'); }
+    }
+    async function supabaseLogout(){ try { await supabase.auth.signOut(); } catch(e){} user.value = null; showToast('Sessão encerrada.'); }
+    async function restoreSession(){
+      try { const { data } = await supabase.auth.getSession(); user.value = data.session ? data.session.user : null; } catch(e){}
+    }
     const views = [
       { id:'familiar', icon:'👨‍👩‍👧', label:'Painel do Familiar' },
       { id:'pal', icon:'🤝', label:'Painel do Acompanhante' },
       { id:'admin', icon:'⚙️', label:'Painel Admin' },
       { id:'facil', icon:'👵', label:'Acesso Fácil' },
     ];
+    const view = ref(uiPref.view || 'familiar');
+    const mobileNavOpen = ref(false);
+    const showPalForm = ref(false);
+    const showElderForm = ref(false);
+    const elderFormSource = ref('admin');
+    const palForm = reactive({ name:'', age:'', bairro:'', distKm:'', color:'bg-teal-600', photo:'', bio:'', phone:'', email:'', status:'pendente', checks:{ rg:false, antecedentes:false, entrevista:false } });
+    const elderForm = reactive({ elder:'', age:'', bairro:'', mobilidade:'', rotina:'', preferencias:'', cuidados:'', casa:'', contactsText:'' });
+    const showResetConfirm = ref(false);
+    const loadingData = ref(true);
+    const currentViewLabel = computed(()=>{ const v = views.find(x=>x.id===view.value); return v ? (v.icon+' '+v.label) : 'Menu'; });
+    function selectView(id){ view.value = id; mobileNavOpen.value = false; saveUiPref(); }
+    const plans = reactive([
+      { id:'avulso', name:'Avulso', desc:'Para quando precisar, sem compromisso mensal.', priceVisita:100, priceConsulta:140, visits:0, unit:'por visita', tag:'sem mensalidade' },
+      { id:'essencial', name:'Plano Mensal Essencial', desc:'4 visitas de 2h no mês, mesmo Pal reservado no dia/horário fixo.', priceVisita:90, priceConsulta:110, visits:4, unit:'/ mês', tag:'mais escolhido' },
+      { id:'familia', name:'Família', desc:'6 visitas/mês (consulte também por 3h) + até 3 familiares acompanhando relatórios.', priceVisita:79, priceConsulta:99, visits:6, unit:'/ mês', tag:'para irmãos acompanharem' },
+    ]);
     const services = [
       { id:'visita', icon:'☕', name:'Visita Avulsa', desc:'Companhia, mercado, farmácia ou ajuda com o celular.', price:100, unit:'/ visita', duration:'2 horas' },
       { id:'consulta', icon:'🏥', name:'Acomp. Consulta / Exame', desc:'Busca em casa, acompanha na clínica e retorna.', price:140, unit:'/ visita', duration:'3 horas' },
@@ -234,6 +285,8 @@ function loadPersisted(){
         confirmada:  { label:'Confirmada', cls:'bg-brand-50 text-brand-800 ring-1 ring-brand-100' },
         em_andamento:{ label:'📍 Acompanhante no local', cls:'bg-brand-700 text-white' },
         concluida:   { label:'✓ Concluída', cls:'bg-slate-800 text-white' },
+        cancelada:   { label:'Cancelada', cls:'bg-red-50 text-red-600 ring-1 ring-red-100' },
+        recusada:    { label:'Recusada', cls:'bg-slate-100 text-slate-500 ring-1 ring-slate-200' },
       }[st];
     }
     function checkItems(p){
@@ -244,7 +297,7 @@ function loadPersisted(){
       ];
     }
 
-    const approvedPals = computed(()=> pals.filter(p=>p.status==='aprovado'));
+    const approvedPals = computed(()=> pals.filter(p=>p.status==='aprovado' && !(p.checks && p.checks.blocked)));
     const currentPal = computed(()=> palById(currentPalId.value));
     const familiarVisits = computed(()=> visits.filter(v=>v.client==='Mariana'));
     const nextFamiliar = computed(()=>{
@@ -253,9 +306,17 @@ function loadPersisted(){
         .sort((a,b)=> (a.date+a.time).localeCompare(b.date+b.time));
       return upcoming[0] || null;
     });
-    const palRadar = computed(()=> visits.filter(v=>v.palId===currentPalId.value && v.status==='aguardando'));
+    const palRadar = computed(()=> (currentPal.value.checks && currentPal.value.checks.online===false) ? [] : visits.filter(v=>v.palId===currentPalId.value && v.status==='aguardando'));
     const palAgenda = computed(()=> visits.filter(v=>v.palId===currentPalId.value && ['confirmada','em_andamento'].includes(v.status)));
     const palDone = computed(()=> visits.filter(v=>v.palId===currentPalId.value && v.status==='concluida'));
+    const palPendingExpenses = computed(()=> visits.flatMap(function(v){ return (Array.isArray(v.expenses)?v.expenses:[]).map(function(e){ return { v:v, e:e }; }); }).filter(function(x){ return x.v.palId===currentPalId.value && x.e.status==='pendente'; }));
+    const palWallet = computed(()=>{ const st = palStats.value; return {
+      saldoVisitas: st.saldo,
+      reembAprovado: st.reembAprov,
+      totalReceber: st.saldo + st.reembAprov,
+      pendenteAprovacao: st.reembPend,
+    }; });
+
     const palStats = computed(()=>{
       const done = palDone.value;
       const exps = done.flatMap(v => (Array.isArray(v.expenses) ? v.expenses : []));
@@ -296,8 +357,9 @@ function loadPersisted(){
     let lastBookingKey = '';
     let lastBookingTime = 0;
     const selectedService = computed(()=> serviceById(booking.serviceId));
+    const bookingServicePrice = computed(()=> booking.serviceId==='plano' ? (planMonthlyTotal(planById('essencial')) || selectedService.value.price) : selectedService.value.price);
     const bookingCalc = computed(()=>{
-      const base = selectedService.value.price;
+      const base = bookingServicePrice.value;
       const pct = coupon.applied ? coupon.applied.pct : 0;
       const discount = Math.round(base*pct)/100;
       return { base: base, discount: discount, total: Math.round((base-discount)*100)/100 };
@@ -321,6 +383,8 @@ function loadPersisted(){
       bookingError.value = '';
       if(!booking.date || !booking.time || !booking.local.trim()){ bookingError.value='Preencha data, horário e local.'; return; }
       if(!booking.palId){ bookingError.value='Escolha um acompanhante verificado.'; return; }
+      const when = new Date(booking.date+'T'+booking.time);
+      if(isNaN(when.getTime()) || when.getTime() <= Date.now()){ bookingError.value='Escolha uma data e horário futuros para a visita.'; return; }
       const bookingKey = [booking.serviceId, booking.date, booking.time, booking.local.trim(), booking.palId].join('|');
       const nowMs = Date.now();
       const alreadyThere = visits.some(v=>v.client==='Mariana' && ['aguardando','confirmada'].indexOf(v.status)>=0 && [v.serviceId, v.date, v.time, v.local, v.palId].join('|')===bookingKey);
@@ -344,12 +408,17 @@ function loadPersisted(){
         if(partner){ partner.indications += 1; persistPartner(partner); }
       }
       clearCoupon(); couponInput.value='';
+      pushNotif('Nova visita agendada', serviceName(v.serviceId)+' — '+fmtWhen(v)+' para '+palName(v.palId)+'.');
       showToast('Visita agendada para ' + palName(v.palId) + ' em ' + fmtWhen(v) + '. Ela já está no radar do painel do Acompanhante.');
+      collapsedCats[v.status] = false;
+      if(supabaseConnected.value) persistVisit(v);
+      nextTick(function(){ const el=document.getElementById('visit-'+v.id); if(el) el.scrollIntoView({behavior:'smooth', block:'center'}); });
     }
 
     function acceptVisit(v){
       v.status = 'confirmada';
       persistVisit(v);
+      pushNotif('Visita aceita', palName(v.palId)+' aceitou a visita de '+fmtWhen(v)+'.');
       showToast('Visita aceita! Ela entrou na sua agenda. Faça check-in ao chegar no local.');
     }
     function captureGeo(v){
@@ -375,6 +444,7 @@ function loadPersisted(){
       v.timeline = [{ time: v.checkinAt, text: 'Check-in realizado — acompanhante no local (📍 localização validada)', photo:'' }];
       v.checklist = { chegou:false, acompanhou:false, retornou:false };
       persistVisit(v);
+      pushNotif('Check-in realizado', palName(v.palId)+' iniciou a visita às '+v.checkinAt+'.');
       showToast('Check-in feito às ' + v.checkinAt + (geo.real ? ' com GPS real registrado' : ' (localização simulada neste ambiente)') + '. A família já vê que você está com ' + v.elder + '.');
     }
     const allChecked = v => checklistItems.every(i=> v.checklist && v.checklist[i.key]);
@@ -384,7 +454,7 @@ function loadPersisted(){
     const reportText = ref('');
     function openConclude(v){ concludeVisit.value = v; reportText.value=''; showConclude.value = true; }
     async function confirmConclude(){
-      const v = concludeVisit.value;
+      const v = visits.find(function(x){ return concludeVisit.value && x.id===concludeVisit.value.id; }) || concludeVisit.value;
       if(!v || !reportText.value.trim()) return;
       const geo = await captureGeo(v);
       v.checkoutGeo = geo;
@@ -399,6 +469,7 @@ function loadPersisted(){
         persistVisit(nv);
       }
       persistVisit(v);
+      pushNotif('Relatório disponível', 'A visita de '+fmtWhen(v)+' foi concluída — leia o relatório.');
       showToast('Visita concluída! Relatório enviado à família e ' + money(v.payout) + ' somados ao seu saldo a receber.');
     }
 
@@ -511,12 +582,8 @@ function loadPersisted(){
     });
     function openPartnerReport(pt){ reportPartner.value = pt; showPartnerReport.value = true; }
     async function copyPartnerReport(){
-      try {
-        await navigator.clipboard.writeText(partnerSummary.value);
-        showToast('Resumo da clínica copiado — cole no WhatsApp/e-mail da parceira.');
-      } catch(e) {
-        showToast('Selecione o texto do relatório abaixo e copie manualmente.');
-      }
+      const ok = await copyText(partnerSummary.value);
+      showToast(ok ? 'Resumo da clínica copiado — cole no WhatsApp/e-mail da parceira.' : 'Não consegui copiar automaticamente — selecione o texto do relatório e copie manualmente.');
     }
 
     const expensesOf = v => (v && Array.isArray(v.expenses)) ? v.expenses : [];
@@ -571,6 +638,16 @@ function loadPersisted(){
       showToast('Despesa marcada como não reconhecida. O acompanhante vê o motivo no painel dele.');
     }
 
+    function parseContacts(text){
+      return String(text||'').split('\n').map(function(l){ return l.trim(); }).filter(Boolean).map(function(l){
+        const parts = l.split('|').map(function(x){ return x.trim(); });
+        const label = parts[0] || 'Contato';
+        const val = parts[1] || '';
+        const digits = val.replace(/\D/g,'');
+        const href = digits ? (digits.startsWith('55') ? digits : '55'+digits) : '';
+        return { label:label, phone: val || '—', href: href };
+      }).filter(function(c){ return c.href; });
+    }
     function elderProfileOf(name){ return elders.find(e=>e.elder===name) || null; }
     const helenaProfile = computed(()=> elders.find(e=>e.elder==='Dona Helena') || null);
     const editingProfile = ref(false);
@@ -632,11 +709,17 @@ function loadPersisted(){
       const rec = { freq:'semanal', weekdayIdx:wd, seriesId:seriesId, plano: mode==='plano' };
       let nv;
       if(mode==='plano'){
-        nv = mkVisit({ serviceId:'plano', base:360, palId:v.palId, status:'aguardando', date:date, time:v.time, local:v.local, bairro:v.bairro, distKm:v.distKm,
-          obs:'Plano Mensal Essencial — ' + firstName(pal.name) + ' reservada toda ' + weekdayLabel(wd) + ' às ' + v.time + '.', recurrence:rec });
-        visits.unshift(nv);
-        persistVisit(nv);
-        showToast('Plano Mensal Essencial criado com ' + firstName(pal.name) + ' reservada toda ' + weekdayLabel(wd) + ' às ' + v.time + '. Está no radar do Pal para aceitar.');
+        const pl = planById('essencial');
+        const nVis = pl && pl.visits ? pl.visits : 4;
+        const unit = pl ? pl.priceVisita : 90;
+        for(let i=0;i<nVis;i++){
+          const installment = mkVisit({ serviceId:'visita', base:unit, palId:v.palId, status:'aguardando', date:addDaysISO(date, 7*i), time:v.time, local:v.local, bairro:v.bairro, distKm:v.distKm,
+            obs:pl.name+' — visita '+(i+1)+' de '+nVis+' com ' + firstName(pal.name) + ' ('+weekdayLabel(wd)+' às '+v.time+').', recurrence:{ freq:'semanal', weekdayIdx:wd, seriesId:seriesId, plano:true, parcela:i+1 } });
+          visits.unshift(installment);
+          persistVisit(installment);
+        }
+        showToast(pl.name+' criado: '+nVis+' visitas de 2h ('+money(planMonthlyTotal(pl))+pl.unit+') com ' + firstName(pal.name) + ' reservada toda ' + weekdayLabel(wd) + ' às ' + v.time + '. A primeira já está no radar dela.');
+      
       } else {
         nv = mkVisit({ serviceId:v.serviceId, base:v.base, palId:v.palId, status:'aguardando', date:date, time:v.time, local:v.local, bairro:v.bairro, distKm:v.distKm, obs:v.obs, recurrence:rec });
         visits.unshift(nv);
@@ -645,10 +728,14 @@ function loadPersisted(){
       }
     }
     function cancelRecurrence(v){
-      const i = visits.findIndex(function(o){ return o.id===v.id; });
-      if(i>=0) visits.splice(i,1);
-      deleteVisitRow(v.id);
-      showToast('Recorrência encerrada. Nenhuma nova visita será gerada nesta série.');
+      const sid = v.recurrence && v.recurrence.seriesId;
+      const targets = visits.filter(function(o){ return o.id===v.id || (sid && o.recurrence && o.recurrence.seriesId===sid && ['aguardando','confirmada'].indexOf(o.status)>=0); });
+      targets.forEach(function(o){
+        const i = visits.findIndex(function(x){ return x.id===o.id; });
+        if(i>=0) visits.splice(i,1);
+        deleteVisitRow(o.id);
+      });
+      showToast(targets.length>1 ? 'Recorrência encerrada — as ' + (targets.length-1) + ' visita(s) restantes da série foram canceladas.' : 'Recorrência encerrada. Nenhuma visita futura será gerada nesta série.');
     }
 
     const PERMS = [
@@ -750,9 +837,59 @@ function loadPersisted(){
       return lines.join(String.fromCharCode(10));
     });
     async function copySummary(){
-      try { await navigator.clipboard.writeText(summaryText.value); showToast('Resumo copiado — cole no WhatsApp da família. 💚'); }
-      catch(e){ showToast('Selecione o texto do resumo e copie manualmente.'); }
+      const ok = await copyText(summaryText.value);
+      showToast(ok ? 'Resumo copiado — cole no WhatsApp da família. 💚' : 'Não consegui copiar automaticamente — selecione o texto do resumo e copie manualmente.');
     }
+
+    async function copyText(text){
+      try{ await navigator.clipboard.writeText(text); return true; }
+      catch(e){
+        try{
+          const ta=document.createElement('textarea'); ta.value=text; ta.style.position='fixed'; ta.style.opacity='0';
+          document.body.appendChild(ta); ta.select();
+          const ok=document.execCommand('copy');
+          document.body.removeChild(ta);
+          return ok;
+        }catch(e2){ return false; }
+      }
+    }
+    function isPalOnline(p){ return !p || !p.checks || p.checks.online!==false; }
+    function toggleAvailability(p){
+      if(!p) return;
+      if(!p.checks) p.checks={};
+      p.checks.online = p.checks.online===false ? true : false;
+      persistCompanion(p);
+      showToast(p.checks.online ? '🟢 Você está online — recebendo chamados da região.' : '⚪ Você está offline — os chamados ficam pausados.');
+    }
+    function cancelVisit(v){
+      if(!confirm('Cancelar esta visita? O acompanhante é avisado e o valor é estornado.')) return;
+      v.status='cancelada';
+      persistVisit(v);
+      showToast('Visita cancelada. Ela sai da sua agenda e fica registrada no painel Admin.');
+    }
+    function declineVisit(v){
+      if(!confirm('Recusar este chamado? Ele volta para a fila da plataforma.')) return;
+      v.status='recusada';
+      persistVisit(v);
+      showToast('Chamado recusado e devolvido para a fila da plataforma.');
+    }
+    const adminFilter = ref('todas');
+    const adminSearch = ref('');
+    const adminFilters = [
+      {key:'todas',label:'Todas'},{key:'aguardando',label:'Aguardando'},{key:'confirmada',label:'Confirmadas'},
+      {key:'em_andamento',label:'Em andamento'},{key:'concluida',label:'Concluídas'},{key:'cancelada',label:'Canceladas'},{key:'recusada',label:'Recusadas'},
+    ];
+    const filteredVisits = computed(()=>{
+      const q = adminSearch.value.trim().toLowerCase();
+      return visits.filter(v=>{
+        if(adminFilter.value!=='todas' && v.status!==adminFilter.value) return false;
+        if(!q) return true;
+        const hay = [v.client, v.elder, palName(v.palId), serviceName(v.serviceId), v.local].join(' ').toLowerCase();
+        return hay.includes(q);
+      });
+    });
+
+    function printSummary(){ window.print(); }
 
     function dedupeVisits(list){
       const seen = new Map();
@@ -762,6 +899,11 @@ function loadPersisted(){
       }
       return [...seen.values()];
     }
+
+    const collapsedCats = reactive(uiPref.collapsed);
+    function toggleCat(key){ collapsedCats[key] = !collapsedCats[key]; saveUiPref(); }
+    function saveUiPref(){ try { localStorage.setItem('ta-perto-ui', JSON.stringify({ view: view.value, collapsed: collapsedCats })); } catch(e){} }
+    watch(view, function(v){ uiPref.view = v; saveUiPref(); });
 
     const visitCategories = [
       { key:'em_andamento', icon:'📍', title:'Em andamento agora', hint:'acompanhante está com a Dona Helena neste momento' },
@@ -774,10 +916,137 @@ function loadPersisted(){
       return list.sort((a,b)=> key==='concluida' ? (b.date+b.time).localeCompare(a.date+a.time) : (a.date+a.time).localeCompare(b.date+b.time));
     }
 
+    function toggleBlockPal(p){
+      if(!p.checks) p.checks = {};
+      p.checks.blocked = !p.checks.blocked;
+      persistCompanion(p);
+      pushNotif('Acompanhante '+(p.checks.blocked?'bloqueado':'desbloqueado'), p.name+' foi '+(p.checks.blocked?'bloqueada(o)':'desbloqueada(o)')+' na plataforma.');
+      showToast(p.checks.blocked ? p.name+' bloqueada(o) — não aparece para as famílias.' : p.name+' desbloqueada(o).');
+    }
+    const editingPartner = reactive({ id:null, name:'', bairro:'', coupon:'', pct:20 });
+    function startEditPartner(pt){ editingPartner.id=pt.id; editingPartner.name=pt.name; editingPartner.bairro=pt.bairro; editingPartner.coupon=pt.coupon; editingPartner.pct=pt.pct; }
+    function savePartner(){
+      const pt = partners.find(function(x){ return x.id===editingPartner.id; });
+      if(!pt) return;
+      pt.name = editingPartner.name.trim() || pt.name;
+      pt.bairro = editingPartner.bairro.trim() || pt.bairro;
+      pt.coupon = (editingPartner.coupon.trim() || pt.coupon).toUpperCase();
+      pt.pct = Math.max(0, Math.min(90, Number(editingPartner.pct)||0));
+      persistPartner(pt);
+      editingPartner.id = null;
+      showToast('Parceira atualizada: '+pt.name+' ('+pt.coupon+' −'+pt.pct+'%).');
+    }
+    function removePartner(pt){
+      if(!confirm('Remover a parceira '+pt.name+'? O cupom '+pt.coupon+' deixará de valer.')) return;
+      const i = partners.findIndex(function(x){ return x.id===pt.id; });
+      if(i>=0) partners.splice(i,1);
+      if(supabaseConnected.value){ try { supabase.from('partners').delete().eq('id', pt.id).then(function(){}); } catch(e){} }
+      showToast('Parceira removida: '+pt.name+'.');
+    }
+    const editingPal = reactive({ id:null, name:'', bio:'' });
+    function startEditPal(p){ editingPal.id=p.id; editingPal.name=p.name; editingPal.bio=p.bio||''; }
+    function savePal(){
+      const p = pals.find(function(x){ return x.id===editingPal.id; });
+      if(!p) return;
+      p.name = editingPal.name.trim() || p.name;
+      p.bio = editingPal.bio.trim();
+      persistCompanion(p);
+      editingPal.id = null;
+      showToast('Acompanhante atualizado: '+p.name+'.');
+    }
+
+    function palBadgeClass(p){
+      if(p.checks && p.checks.blocked) return 'bg-red-600 text-white';
+      return p.status==='aprovado' ? 'bg-brand-700 text-white' : 'bg-amber-500 text-white';
+    }
+    function palBadgeText(p){
+      if(p.checks && p.checks.blocked) return '🚫 Bloqueado';
+      return p.status==='aprovado' ? '✓ Aprovado' : 'Pendente';
+    }
+
+    function openPalForm(){ palForm.name=''; palForm.age=''; palForm.bairro=''; palForm.distKm=''; palForm.color='bg-teal-600'; palForm.photo=''; palForm.bio=''; palForm.phone=''; palForm.email=''; palForm.status='pendente'; palForm.checks={rg:false,antecedentes:false,entrevista:false}; showPalForm.value = true; }
+    async function submitPalForm(){
+      const name = palForm.name.trim();
+      if(!name){ showToast('Informe o nome do acompanhante.'); return; }
+      const id = 'pal'+Date.now();
+      const checkBase = { rg:!!palForm.checks.rg, antecedentes:!!palForm.checks.antecedentes, entrevista:!!palForm.checks.entrevista, blocked:false, online:true };
+      const novo = {
+        id:id, name:name, age: Number(palForm.age)||25, bairro: palForm.bairro.trim()||'Dourados', distKm: Number(String(palForm.distKm).replace(',','.'))||2.0,
+        color: palForm.color, photo: palForm.photo.trim(), bio: palForm.bio.trim(),
+        rating: 5.0, ratingCount: 0, status: palForm.status, favorite:false, checks: checkBase,
+        contactPhone: palForm.phone.trim(), contactEmail: palForm.email.trim(),
+      };
+      pals.unshift(novo);
+      await persistCompanion(novo);
+      showPalForm.value = false;
+      pushNotif('Novo acompanhante cadastrado', name+' entrou como '+novo.status+'.');
+      showToast(name+' cadastrada(o) como '+novo.status+' — já aparece '+(novo.status==='aprovado' ? 'para as famílias.' : 'na fila de curadoria.'));
+    }
+
+    function openElderForm(source){
+      elderFormSource.value = source || 'admin';
+      elderForm.elder=''; elderForm.age=''; elderForm.bairro=''; elderForm.mobilidade=''; elderForm.rotina=''; elderForm.preferencias=''; elderForm.cuidados=''; elderForm.casa=''; elderForm.contactsText='';
+      showElderForm.value = true;
+    }
+    async function submitElderForm(){
+      const nome = elderForm.elder.trim();
+      if(!nome){ showToast('Informe o nome do idoso.'); return; }
+      const novo = {
+        elder: nome, age: Number(elderForm.age)||70, bairro: elderForm.bairro.trim()||'Dourados',
+        mobilidade: elderForm.mobilidade.trim(), rotina: elderForm.rotina.trim(), preferencias: elderForm.preferencias.trim(),
+        cuidados: elderForm.cuidados.trim(), casa: elderForm.casa.trim(),
+        contatos: parseContacts(elderForm.contactsText),
+      };
+      const idx = elders.findIndex(function(e){ return e.elder===novo.elder; });
+      if(idx>=0) elders.splice(idx,1,novo); else elders.unshift(novo);
+      await persistElder(novo);
+      showElderForm.value = false;
+      pushNotif('Novo idoso cadastrado', nome+' foi adicionado(a) à plataforma.');
+      showToast(nome+' cadastrada(o) com sucesso. O perfil já está disponível para a família e o acompanhante.');
+    }
+
+    function planById(id){ return plans.find(function(x){ return x.id===id; }) || plans[1]; }
+    function planMonthlyTotal(plan){ if(!plan || !plan.visits) return 0; return Math.round(plan.visits * plan.priceVisita * 100)/100; }
+    function planTag(plan){ return plan && plan.tag ? plan.tag : ''; }
+    function mapPlanFromDb(r){ return { id:r.id, name:r.name, desc:r.desc||'', priceVisita:Number(r.price_visita||0), priceConsulta:Number(r.price_consulta||0), visits:r.visits||0, unit:r.unit||'', tag:r.tag||'' }; }
+    function mapPlanToDb(pl){ return { id:pl.id, name:pl.name, desc:pl.desc||'', price_visita:pl.priceVisita, price_consulta:pl.priceConsulta, visits:pl.visits||0, unit:pl.unit||'', tag:pl.tag||'' }; }
+    async function persistPlan(pl){
+      if(!supabaseConnected.value || !pl) return;
+      try { const { error } = await supabase.from('plans').upsert(mapPlanToDb(pl), { onConflict:'id' }); if(error) console.warn('[sync] plan', error.message); } catch(e){}
+    }
+    const editingPlan = reactive({ id:null, name:'', desc:'', priceVisita:90, priceConsulta:110, visits:4, unit:'/ mês', tag:'' });
+    function startEditPlan(pl){ editingPlan.id=pl.id; editingPlan.name=pl.name; editingPlan.desc=pl.desc||''; editingPlan.priceVisita=pl.priceVisita; editingPlan.priceConsulta=pl.priceConsulta; editingPlan.visits=pl.visits||0; editingPlan.unit=pl.unit||''; editingPlan.tag=pl.tag||''; }
+    function savePlan(){
+      const pl = plans.find(function(x){ return x.id===editingPlan.id; });
+      if(!pl) return;
+      pl.name = editingPlan.name.trim() || pl.name;
+      pl.desc = editingPlan.desc.trim();
+      pl.priceVisita = Math.max(0, Number(editingPlan.priceVisita)||0);
+      pl.priceConsulta = Math.max(0, Number(editingPlan.priceConsulta)||0);
+      pl.visits = Math.max(0, Math.floor(Number(editingPlan.visits)||0));
+      pl.unit = (editingPlan.unit||'').trim();
+      pl.tag = (editingPlan.tag||'').trim();
+      persistPlan(pl);
+      if(pl.id==='essencial') services[2].price = planMonthlyTotal(pl) || services[2].price;
+      editingPlan.id = null;
+      showToast('Plano atualizado: '+pl.name+(pl.visits ? ' — '+money(planMonthlyTotal(pl))+pl.unit : ' — por uso')+'.');
+    }
+    function planOptionsFor(visit){
+      const out = [];
+      plans.forEach(function(pl){
+        if(!pl.visits) return;
+        const per = visit && visit.serviceId==='consulta' ? pl.priceConsulta : pl.priceVisita;
+        out.push({ plan:pl, per:per, total: Math.round(per*pl.visits*100)/100 });
+      });
+      return out;
+    }
+
     function approvePal(p){
       p.checks.entrevista = true;
       p.status = 'aprovado';
       persistCompanion(p);
+      persistCompanion(p);
+      pushNotif('Acompanhante aprovado', p.name+' foi aprovada(o) e já aparece para as famílias.');
       showToast(p.name + ' aprovada(o) e já visível para as famílias no agendamento.');
     }
 
@@ -785,8 +1054,19 @@ function loadPersisted(){
       try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ visits: visits, pals: pals, partners: partners, elders: elders, familyMembers: familyMembers })); } catch(e){}
     }, { deep:true });
 
-    function resetDemo(){
+    async function resetDemo(){
+      showResetConfirm.value = false;
       try { localStorage.removeItem(STORAGE_KEY); } catch(e){}
+      if(supabaseConnected.value){
+        try {
+          await supabase.from('visits').delete().neq('id','__reset__');
+          const sd = seed();
+          for(const p of sd.pals) await supabase.from('companions').upsert(mapCompanionToDb(p),{onConflict:'id'});
+          for(const p of sd.partners) await supabase.from('partners').upsert(mapPartnerToDb(p),{onConflict:'id'});
+          for(const e of sd.elders) await supabase.from('elder_profiles').upsert(mapElderToDb(e),{onConflict:'elder'});
+          for(const m of sd.familyMembers) await supabase.from('family_members').upsert(mapMemberToDb(m),{onConflict:'id'});
+        } catch(e) { console.warn('[reset] supabase', e); }
+      }
       location.reload();
     }
 
@@ -794,8 +1074,8 @@ function loadPersisted(){
 const supabaseConnected = ref(false)
 const supabaseSynced = ref(false)
 function replaceArray(arr, items){ arr.splice(0, arr.length, ...items); }
-function mapCompanionFromDb(r){ return { id:r.id, name:r.name, age:r.age, bairro:r.bairro, distKm:Number(r.dist_km||0), color:r.color, bio:r.bio, rating:Number(r.rating||0), ratingCount:r.rating_count||0, status:r.status, favorite:!!r.favorite, checks:r.checks||{rg:false,antecedentes:false,entrevista:false} }; }
-function mapCompanionToDb(p){ return { id:p.id, name:p.name, age:p.age, bairro:p.bairro, dist_km:p.distKm, color:p.color, bio:p.bio, rating:p.rating, rating_count:p.ratingCount, status:p.status, favorite:!!p.favorite, checks:p.checks }; }
+function mapCompanionFromDb(r){ return { id:r.id, name:r.name, age:r.age, bairro:r.bairro, distKm:Number(r.dist_km||0), color:r.color, photo:r.photo||seedPhotoFor(r.id), bio:r.bio, rating:Number(r.rating||0), ratingCount:r.rating_count||0, status:r.status, favorite:!!r.favorite, checks:Object.assign({rg:false,antecedentes:false,entrevista:false,blocked:false,online:true}, r.checks||{}) }; }
+function mapCompanionToDb(p){ return { id:p.id, name:p.name, age:p.age, bairro:p.bairro, dist_km:p.distKm, color:p.color, photo:p.photo||null, bio:p.bio, rating:p.rating, rating_count:p.ratingCount, status:p.status, favorite:!!p.favorite, checks:p.checks }; }
 function mapPartnerFromDb(r){ return { id:r.id, name:r.name, bairro:r.bairro, icon:r.icon, coupon:r.coupon, pct:r.pct, indications:r.indications||0 }; }
 function mapPartnerToDb(p){ return { id:p.id, name:p.name, bairro:p.bairro, icon:p.icon, coupon:p.coupon, pct:p.pct, indications:p.indications||0 }; }
 function mapElderFromDb(r){ return { elder:r.elder, age:r.age, bairro:r.bairro, mobilidade:r.mobilidade, rotina:r.rotina, preferencias:r.preferencias, cuidados:r.cuidados, casa:r.casa, contatos:r.contatos||[] }; }
@@ -835,14 +1115,18 @@ async function loadFromSupabase(fromRealtime){
       supabase.from('companions').select('*'),
       supabase.from('partners').select('*'),
       supabase.from('elder_profiles').select('*'),
+      supabase.from('plans').select('*').order('sort_order', { ascending:true }),
       supabase.from('family_members').select('*'),
       supabase.from('visits').select('*').order('visit_date', { ascending:false }),
     ]);
     const firstError = results.map(function(r){ return r.error; }).find(Boolean);
     if(firstError){ console.warn('[Ta Perto] Supabase nao respondeu como esperado — modo local ativo.', firstError.message); return; }
-    const c = results[0].data, p = results[1].data, e = results[2].data, f = results[3].data, v = results[4].data;
+    const c = results[0].data, p = results[1].data, e = results[2].data, f = results[3].data, v = results[4].data, plRows = results[5] && results[5].data;
     supabaseConnected.value = true;
-    if(c && c.length) replaceArray(pals, c.map(mapCompanionFromDb));
+    if(!fromRealtime){ const pend = (c||[]).filter(function(x){ return x.status==='pendente'; }); pend.forEach(function(x){ pushNotif('Aguardando aprovação', x.name+' concluiu a etapa de documentos e aguarda revisão.'); }); }
+    if(plRows && plRows.length){ replaceArray(plans, plRows.map(mapPlanFromDb)); const ess = plans.find(function(x){ return x.id==='essencial'; }); if(ess) services[2].price = planMonthlyTotal(ess) || services[2].price; }
+    else if(!fromRealtime){ for(const plDef of plans) await persistPlan(plDef); }
+    if(c && c.length){ replaceArray(pals, c.map(mapCompanionFromDb)); if(!fromRealtime){ for(const cp of pals){ if(cp.photo) persistCompanion(cp); } } }
     if(p && p.length) replaceArray(partners, p.map(mapPartnerFromDb));
     if(e && e.length) replaceArray(elders, e.map(mapElderFromDb));
     else if(!fromRealtime){ for(const ed of elders) await persistElder(ed); }
@@ -851,41 +1135,69 @@ async function loadFromSupabase(fromRealtime){
     if(v && v.length) replaceArray(visits, dedupeVisits(v.map(mapVisitFromDb)));
     else if(!fromRealtime){ for(const vis of dedupeVisits(visits)) await persistVisit(vis); }
     supabaseSynced.value = true;
+    loadingData.value = false;
     subscribeRealtime();
     console.log('[Ta Perto] Supabase conectado e sincronizado ✓');
-  } catch(err){ console.warn('[Ta Perto] Supabase indisponivel — modo local (localStorage).', err); }
+  } catch(err){ console.warn('[Ta Perto] Supabase indisponivel — modo local (localStorage).', err); loadingData.value = false; }
 }
-onMounted(function(){ loadFromSupabase(false); })
+onMounted(function(){ restoreSession(); loadFromSupabase(false); })
 
 </script>
 
 <template>
 
 
-  <header class="sticky top-0 z-50 bg-brand-800 text-white shadow-soft">
-    <div class="max-w-7xl mx-auto px-3 sm:px-5 lg:px-8 py-3 flex flex-wrap items-center gap-x-3 gap-y-2.5">
-      <div class="flex items-center justify-between gap-3">
-        <div class="flex items-center gap-2.5">
-          <div class="w-10 h-10 rounded-2xl bg-warm-500 flex items-center justify-center text-xl shadow" aria-hidden="true">🤝</div>
-          <div class="leading-tight">
-            <p class="font-display font-bold text-lg">Tá Perto</p>
-            <p class="text-[11px] text-teal-100/90 -mt-0.5">Dourados · MS — protótipo demonstrativo</p>
-          </div>
-        </div>
-        <button @click="resetDemo" class="lg:hidden text-xs bg-white/10 hover:bg-white/20 px-3 py-2 rounded-full">↺ Resetar</button>
+  <!-- Sidebar (desktop) + header compacto (mobile) -->
+  <div class="lg:hidden sticky top-0 z-50 bg-brand-800 text-white shadow-soft">
+    <div class="flex items-center gap-3 px-4 py-3">
+      <div class="w-10 h-10 rounded-2xl bg-warm-500 flex items-center justify-center text-xl shadow shrink-0" aria-hidden="true">🤝</div>
+      <div class="leading-tight min-w-0">
+        <p class="font-display font-bold text-lg truncate">Tá Perto</p>
+        <p class="text-[11px] text-teal-100/90 -mt-0.5 truncate">Dourados · MS — protótipo demonstrativo</p>
       </div>
-      <nav class="order-3 lg:order-none w-full lg:w-auto max-w-full flex flex-wrap lg:flex-nowrap gap-1.5 lg:overflow-x-auto no-scrollbar lg:mx-auto bg-white/10 p-1.5 rounded-3xl lg:rounded-full" aria-label="Alternar painel">
-        <button v-for="v in views" :key="v.id" @click="view=v.id"
-          :class="['whitespace-nowrap px-3 sm:px-4 xl:px-5 py-2.5 rounded-full text-[13px] sm:text-sm font-bold transition shrink-0', view===v.id ? 'pill-active shadow' : 'text-teal-50 hover:bg-white/15']">
-          {{ v.icon }} {{ v.label }}
-        </button>
-      </nav>
-      <span v-if="supabaseConnected" class="hidden md:block text-[11px] font-extrabold bg-emerald-400/20 text-emerald-100 px-3 py-2 rounded-full whitespace-nowrap">☁ Supabase ✓</span>
-      <button @click="resetDemo" class="hidden lg:block text-xs font-semibold bg-white/10 hover:bg-white/20 px-3.5 py-2.5 rounded-full whitespace-nowrap">↺ Resetar demo</button>
+      <button @click="notifPanel=!notifPanel" class="relative ml-auto shrink-0 w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center" aria-label="Notificações">🔔<span v-if="unreadCount" class="absolute -top-1 -right-1 min-w-[20px] h-5 px-1 rounded-full bg-warm-500 text-white text-[11px] font-extrabold flex items-center justify-center">{{ unreadCount }}</span></button>
+      <button type="button" class="shrink-0 w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-lg" @click="mobileNavOpen=!mobileNavOpen" :aria-expanded="mobileNavOpen" aria-label="Abrir menu de painéis">{{ mobileNavOpen ? '✕' : '☰' }}</button>
     </div>
-  </header>
+    <nav v-show="mobileNavOpen" class="px-3 pb-3 flex flex-col gap-1.5" aria-label="Alternar painel (mobile)">
+      <button v-for="v in views" :key="v.id" @click="selectView(v.id)"
+        :class="['w-full text-left whitespace-nowrap px-4 py-3.5 rounded-2xl text-sm font-bold transition', view===v.id ? 'pill-active shadow' : 'text-teal-50 hover:bg-white/15']">
+        {{ v.icon }} {{ v.label }}
+      </button>
+      <div class="flex flex-wrap items-center gap-2 pt-2 px-1">
+        <span v-if="supabaseConnected" class="text-[11px] font-extrabold bg-emerald-400/20 text-emerald-100 px-3 py-2 rounded-full">☁ Supabase ✓</span>
+        <button v-if="!user" @click="showLogin=true" class="text-xs font-bold bg-white/10 hover:bg-white/20 px-3.5 py-2.5 rounded-full">🔐 Entrar</button>
+        <button v-else @click="supabaseLogout" class="text-xs font-bold bg-white/10 hover:bg-white/20 px-3.5 py-2.5 rounded-full max-w-full truncate">Sair ({{ user.email }})</button>
+        <button @click="showResetConfirm=true" class="text-xs font-semibold bg-white/10 hover:bg-white/20 px-3.5 py-2.5 rounded-full">↺ Resetar demo</button>
+      </div>
+    </nav>
+  </div>
 
-  <div v-if="toast.show" class="fixed top-20 left-4 right-4 sm:left-auto sm:right-4 z-[70] slide-up sm:max-w-sm">
+  <aside class="hidden lg:flex fixed inset-y-0 left-0 z-50 w-[280px] flex-col bg-brand-800 text-white shadow-lift">
+    <div class="flex items-center gap-3 px-5 pt-6 pb-5">
+      <div class="w-12 h-12 rounded-2xl bg-warm-500 flex items-center justify-center text-2xl shadow shrink-0" aria-hidden="true">🤝</div>
+      <div class="leading-tight min-w-0">
+        <p class="font-display font-bold text-xl truncate">Tá Perto</p>
+        <p class="text-[11px] text-teal-100/90 -mt-0.5">Dourados · MS — protótipo demonstrativo</p>
+      </div>
+    </div>
+    <nav class="px-4 flex flex-col gap-1.5" aria-label="Alternar painel">
+      <button v-for="v in views" :key="v.id" @click="selectView(v.id)"
+        :class="['w-full text-left whitespace-nowrap px-4 py-3.5 rounded-2xl text-sm font-bold transition flex items-center gap-2', view===v.id ? 'pill-active shadow' : 'text-teal-50 hover:bg-white/15']">
+        <span>{{ v.icon }}</span><span class="truncate">{{ v.label }}</span>
+        <span v-if="view===v.id" class="ml-auto text-brand-700">›</span>
+      </button>
+    </nav>
+    <div class="mt-auto px-4 pb-5 space-y-2.5">
+      <span v-if="supabaseConnected" class="inline-flex items-center text-[11px] font-extrabold bg-emerald-400/20 text-emerald-100 px-3 py-2 rounded-full">☁ Supabase ✓</span>
+      <button @click="notifPanel=!notifPanel" class="relative w-full flex items-center gap-2 text-sm font-bold bg-white/10 hover:bg-white/20 px-4 py-3 rounded-2xl transition">🔔 Notificações<span v-if="unreadCount" class="ml-auto min-w-[22px] h-[22px] px-1.5 rounded-full bg-warm-500 text-white text-[11px] font-extrabold flex items-center justify-center">{{ unreadCount }}</span></button>
+      <button v-if="!user" @click="showLogin=true" class="w-full text-left text-sm font-bold bg-white/10 hover:bg-white/20 px-4 py-3 rounded-2xl transition">🔐 Entrar</button>
+      <button v-else @click="supabaseLogout" class="w-full text-left text-sm font-bold bg-white/10 hover:bg-white/20 px-4 py-3 rounded-2xl transition truncate">Sair ({{ user.email }})</button>
+      <button @click="showResetConfirm=true" class="w-full text-left text-xs font-semibold bg-white/10 hover:bg-white/20 px-4 py-3 rounded-2xl transition">↺ Resetar demo</button>
+      <p class="text-[11px] text-teal-100/60 px-1 pt-1">Companhia verificada para quem você ama.</p>
+    </div>
+  </aside>
+
+  <div v-if="toast.show" class="fixed top-20 left-4 right-4 sm:left-auto sm:right-4 lg:left-auto lg:right-6 z-[70] slide-up sm:max-w-sm">
     <div class="bg-slate-900 text-white rounded-2xl shadow-lift px-5 py-4 flex gap-3 items-start">
       <span class="text-xl">✅</span>
       <div><p class="font-bold text-sm">Pronto!</p><p class="text-sm text-slate-200 mt-0.5">{{ toast.msg }}</p></div>
@@ -893,7 +1205,26 @@ onMounted(function(){ loadFromSupabase(false); })
     </div>
   </div>
 
-  <main class="w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-8 pb-20">
+  <div v-if="notifPanel" class="fixed inset-0 z-[60] sm:left-auto sm:right-4 sm:top-20 lg:right-6 sm:bottom-auto sm:w-[380px] bg-slate-900/40 sm:bg-transparent flex" @click.self="notifPanel=false">
+    <div class="bg-white sm:rounded-3xl shadow-lift w-full sm:w-[380px] max-h-[92dvh] overflow-y-auto p-5 mt-auto sm:mt-0 rounded-t-[24px] slide-up">
+      <div class="flex items-center gap-2.5"><h3 class="font-display text-xl font-bold text-brand-900">🔔 Notificações</h3><span v-if="unreadCount" class="text-[11px] font-extrabold bg-warm-500 text-white px-2 py-1 rounded-full">{{ unreadCount }} nova(s)</span><button @click="markAllRead" class="ml-auto text-xs font-extrabold text-brand-700 underline">Marcar tudo como lido</button><button @click="notifPanel=false" class="w-8 h-8 rounded-full bg-slate-100 font-bold">✕</button></div>
+      <div v-if="notifications.length" class="space-y-2.5 mt-4">
+        <div v-for="n in notifications" :key="n.id" :class="['rounded-2xl border p-3.5', n.read ? 'border-slate-100 bg-slate-50/70' : 'border-brand-100 bg-brand-50']">
+          <p class="text-sm font-extrabold text-brand-900">{{ n.title }} <span class="font-semibold text-slate-400 text-xs">· {{ n.time }}</span></p>
+          <p class="text-sm text-slate-600 mt-0.5">{{ n.body }}</p>
+        </div>
+      </div>
+      <p v-else class="text-sm text-slate-400 mt-4 text-center py-8">Nenhuma notificação ainda.<br>Novidades de visitas, check-ins e aprovações aparecem aqui.</p>
+    </div>
+  </div>
+
+  <div class="lg:pl-[280px] min-w-0"><main class="w-full min-w-0 max-w-[1400px] mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-8 pb-20">
+    <div v-if="loadingData" class="animate-pulse space-y-4" aria-label="Carregando dados...">
+      <div class="h-44 rounded-[28px] bg-slate-200"></div>
+      <div class="grid sm:grid-cols-3 gap-4"><div class="h-28 rounded-[24px] bg-slate-200"></div><div class="h-28 rounded-[24px] bg-slate-200"></div><div class="h-28 rounded-[24px] bg-slate-200"></div></div>
+      <div class="h-72 rounded-[24px] bg-slate-200"></div>
+      <p class="text-center text-sm font-semibold text-slate-400">Carregando suas informações…</p>
+    </div>
 
     <section v-if="view==='familiar'">
       <div class="rounded-[28px] bg-gradient-to-br from-brand-700 via-brand-800 to-brand-900 text-white p-6 sm:p-8 shadow-lift relative overflow-hidden">
@@ -929,6 +1260,14 @@ onMounted(function(){ loadFromSupabase(false); })
       <div class="mt-4 bg-brand-50 border-2 border-brand-100 rounded-2xl px-5 py-4 flex flex-col sm:flex-row sm:items-center gap-3">
         <p class="text-sm text-brand-900"><strong>👵 Modo Acesso Fácil:</strong> tela grande e simples para a Dona Helena — com botão de ligação em 1 clique e o PIN do acompanhante.</p>
         <button @click="view='facil'" class="sm:ml-auto shrink-0 bg-brand-700 hover:bg-brand-800 text-white font-extrabold px-5 py-3.5 rounded-xl shadow">Abrir Acesso Fácil</button>
+      </div>
+
+      <div class="mt-4 flex flex-wrap items-center gap-3 bg-white rounded-[24px] shadow-soft border border-slate-100 p-5">
+        <div class="min-w-0">
+          <p class="font-extrabold text-brand-900">Cadastrar quem será acompanhado</p>
+          <p class="text-sm text-slate-500">Adicione um idoso e preencha rotina, preferências e contatos — o acompanhante enxerga só o necessário.</p>
+        </div>
+        <button @click="openElderForm('familiar')" class="ml-auto shrink-0 bg-brand-700 hover:bg-brand-800 text-white font-extrabold text-sm px-5 py-3.5 rounded-xl shadow">+ Cadastrar idoso</button>
       </div>
 
       <div v-if="helenaProfile" class="mt-4 bg-white rounded-[24px] shadow-soft border border-slate-100 p-5 sm:p-6">
@@ -1031,7 +1370,7 @@ onMounted(function(){ loadFromSupabase(false); })
         </form>
       </div>
 
-      <div class="mt-4 bg-gradient-to-br from-brand-800 to-brand-900 text-white rounded-[24px] shadow-lift p-5 sm:p-6 relative overflow-hidden">
+      <div id="resumo-print" class="mt-4 bg-gradient-to-br from-brand-800 to-brand-900 text-white rounded-[24px] shadow-lift p-5 sm:p-6 relative overflow-hidden">
         <div class="absolute -right-8 -top-8 w-44 h-44 rounded-full bg-white/10"></div>
         <div class="relative flex flex-wrap items-start gap-3">
           <div>
@@ -1072,7 +1411,32 @@ onMounted(function(){ loadFromSupabase(false); })
         </div>
         <div class="relative flex flex-wrap gap-2.5 mt-6">
           <button @click="copySummary" class="bg-warm-500 hover:bg-warm-600 text-white font-extrabold text-sm px-6 py-3.5 rounded-xl shadow">📋 Copiar resumo do período</button>
-          <button @click="window.print()" class="bg-white/10 hover:bg-white/20 font-extrabold text-sm px-6 py-3.5 rounded-xl">🖨 Imprimir / salvar PDF</button>
+          <button @click="printSummary" class="bg-white/10 hover:bg-white/20 font-extrabold text-sm px-6 py-3.5 rounded-xl">🖨 Imprimir / salvar PDF</button>
+        </div>
+      </div>
+
+      <div class="mt-6">
+        <div class="flex flex-wrap items-baseline gap-2.5 px-1">
+          <h2 class="font-display text-2xl font-bold text-brand-900">Planos para sua família</h2>
+          <span class="text-xs font-bold text-slate-400 uppercase tracking-wide">sem fidelidade · cancele quando quiser</span>
+        </div>
+        <div class="grid md:grid-cols-3 gap-4 mt-4">
+          <div v-for="pl in plans" :key="pl.id" class="relative bg-white rounded-[24px] border-2 shadow-soft p-6" :class="pl.id==='essencial' ? 'border-brand-600 ring-4 ring-brand-50' : 'border-slate-100'">
+            <span v-if="planTag(pl)" class="absolute -top-3 left-5 text-[11px] font-extrabold px-3 py-1.5 rounded-full" :class="pl.id==='essencial' ? 'bg-warm-500 text-white' : 'bg-brand-700 text-white'">{{ planTag(pl) }}</span>
+            <p class="font-display text-xl font-bold text-brand-900">{{ pl.name }}</p>
+            <p v-if="pl.id==='avulso'" class="mt-3"><span class="text-lg font-extrabold text-brand-800">{{ money(pl.priceVisita) }}</span> <span class="text-sm text-slate-400">/ visita 2h · {{ money(pl.priceConsulta) }} consulta 3h</span></p>
+            <p v-else class="mt-3"><span class="text-3xl font-extrabold text-brand-800">{{ money(planMonthlyTotal(pl)) }}</span> <span class="text-sm text-slate-400">{{ pl.unit }}</span></p>
+            <p class="text-sm text-slate-500 mt-2 leading-relaxed">{{ pl.desc }}</p>
+            <ul class="text-sm text-slate-600 mt-3.5 space-y-1.5">
+              <li v-if="pl.id==='avulso'">✓ Pal verificado, PIN e check-in com GPS</li>
+              <li v-if="pl.id==='avulso'">✓ Relatório + despesas aprovadas pela família</li>
+              <li v-if="pl.visits">✓ {{ pl.visits }} visitas/mês com o mesmo Pal reservado</li>
+              <li v-if="pl.visits">✓ Linha do tempo em tempo real e Acesso Fácil/SOS</li>
+              <li v-if="pl.id==='familia'">✓ Até 3 familiares vendo relatórios e despesas</li>
+              <li v-if="pl.id==='essencial'">✓ Resumo mensal para renovar com tranquilidade</li>
+            </ul>
+            <p class="text-xs text-slate-400 mt-4">25% plataforma · 75% Pal · despesas reembolsadas à parte, sem taxa.</p>
+          </div>
         </div>
       </div>
 
@@ -1089,7 +1453,7 @@ onMounted(function(){ loadFromSupabase(false); })
                 <div class="text-2xl">{{ s.icon }}</div>
                 <p class="font-extrabold text-[15px] mt-2 leading-snug">{{ s.name }}</p>
                 <p class="text-xs text-slate-500 mt-1 leading-relaxed">{{ s.desc }}</p>
-                <p class="mt-3"><span class="font-extrabold text-brand-700 text-lg">R$ {{ s.price }}</span> <span class="text-xs text-slate-400">{{ s.unit }}</span></p>
+                <p class="mt-3"><span class="font-extrabold text-brand-700 text-lg">R$ {{ s.id==='plano' ? planMonthlyTotal(planById('essencial')) : s.price }}</span> <span class="text-xs text-slate-400">{{ s.unit }}</span></p>
                 <p class="text-[11px] font-bold text-slate-400 uppercase tracking-wide mt-0.5">{{ s.duration }}</p>
               </div>
             </label>
@@ -1098,11 +1462,11 @@ onMounted(function(){ loadFromSupabase(false); })
           <p class="font-bold text-sm mt-7 mb-2.5">2 · Quando e onde?</p>
           <div class="grid sm:grid-cols-2 gap-3">
             <label class="block"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Data</span>
-              <input v-model="booking.date" type="date" required class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none"></label>
+              <input v-model="booking.date" type="date" :min="offsetDate(0)" @keydown.enter.prevent required class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none"></label>
             <label class="block"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Horário</span>
-              <input v-model="booking.time" type="time" required class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none"></label>
+              <input v-model="booking.time" type="time" @keydown.enter.prevent required class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none"></label>
             <label class="block sm:col-span-2"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Local / endereço</span>
-              <input v-model="booking.local" list="lugares" required placeholder="Ex.: Clínica Dourados Odontologia" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none">
+              <input v-model="booking.local" list="lugares" @keydown.enter.prevent required placeholder="Ex.: Clínica Dourados Odontologia" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none">
               <datalist id="lugares">
                 <option value="Casa — Jardim América"></option><option value="Clínica Dourados Odontologia"></option>
                 <option value="Hospital Cassems"></option><option value="Clínica Visão Total"></option>
@@ -1128,7 +1492,7 @@ onMounted(function(){ loadFromSupabase(false); })
               <input type="radio" v-model="booking.palId" :value="p.id" class="peer sr-only">
               <div class="h-full rounded-2xl border-2 p-4 transition peer-checked:border-brand-600 peer-checked:bg-brand-50 border-slate-200 hover:border-teal-300">
                 <div class="flex items-center gap-3">
-                  <div :class="['w-12 h-12 rounded-full text-white font-extrabold flex items-center justify-center shrink-0', p.color]">{{ initials(p.name) }}</div>
+                  <div :class="['relative w-12 h-12 shrink-0', p.photo ? '' : 'rounded-full text-white font-extrabold flex items-center justify-center '+p.color]"><img v-if="p.photo" :src="p.photo" :alt="p.name" class="w-12 h-12 rounded-full object-cover ring-2 ring-white" @error="p.photo=''"><span v-else class="w-12 h-12 rounded-full text-white font-extrabold flex items-center justify-center" :class="p.color">{{ initials(p.name) }}</span></div>
                   <div class="min-w-0">
                     <p class="font-extrabold leading-tight truncate">{{ p.name }}, {{ p.age }}</p>
                     <p class="text-xs text-slate-500">📍 {{ p.bairro }} · {{ p.distKm }} km</p>
@@ -1166,13 +1530,13 @@ onMounted(function(){ loadFromSupabase(false); })
           </div>
           <div class="mt-4 space-y-8">
             <section v-for="cat in visitCategories" :key="cat.key" v-show="visitsOfCategory(cat.key).length">
-              <div class="flex flex-wrap items-baseline gap-x-2.5 gap-y-1 px-1">
+              <button type="button" @click="toggleCat(cat.key)" :aria-expanded="!collapsedCats[cat.key]" class="w-full flex items-center gap-2.5 px-3.5 py-3 rounded-2xl bg-white border border-slate-100 shadow-soft hover:border-brand-100 transition text-left">
+                <span :class="['w-7 h-7 shrink-0 rounded-full bg-brand-50 text-brand-800 flex items-center justify-center text-sm font-extrabold transition-transform duration-200', collapsedCats[cat.key] ? '' : 'rotate-90']">{{ collapsedCats[cat.key] ? '›' : '▾' }}</span>
                 <h3 class="font-display text-lg font-bold text-brand-900">{{ cat.icon }} {{ cat.title }}</h3>
-                <span class="text-[11px] font-extrabold bg-brand-700 text-white px-2 py-1 rounded-full">{{ visitsOfCategory(cat.key).length }}</span>
-                <span class="text-xs text-slate-400">{{ cat.hint }}</span>
-              </div>
-              <div class="grid gap-4 mt-3 md:grid-cols-2 xl:grid-cols-3 items-start">
-                <article v-for="v in visitsOfCategory(cat.key)" :key="v.id" class="bg-white rounded-[22px] border border-slate-100 shadow-soft p-5 pop">
+                <span class="ml-auto text-[11px] font-extrabold bg-brand-700 text-white px-2.5 py-1 rounded-full">{{ visitsOfCategory(cat.key).length }}</span>
+              </button>
+              <div v-show="!collapsedCats[cat.key]" class="grid gap-4 mt-3 md:grid-cols-2 xl:grid-cols-3 items-start">
+                <article v-for="v in visitsOfCategory(cat.key)" :key="v.id" :id="'visit-'+v.id" class="bg-white rounded-[22px] border border-slate-100 shadow-soft p-5 pop">
               <div class="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <p class="font-extrabold leading-snug">{{ serviceName(v.serviceId) }}</p>
@@ -1186,7 +1550,7 @@ onMounted(function(){ loadFromSupabase(false); })
                 </template>
               </div>
               <div class="flex items-center gap-3 mt-4">
-                <div :class="['w-11 h-11 rounded-full text-white font-extrabold flex items-center justify-center shrink-0', palById(v.palId).color]">{{ initials(palName(v.palId)) }}</div>
+                <div :class="['relative w-11 h-11 shrink-0', palById(v.palId).photo ? '' : 'rounded-full text-white font-extrabold flex items-center justify-center '+palById(v.palId).color]"><img v-if="palById(v.palId).photo" :src="palById(v.palId).photo" :alt="palName(v.palId)" class="w-11 h-11 rounded-full object-cover ring-2 ring-white" @error="palById(v.palId).photo=''"><span v-else class="w-11 h-11 rounded-full text-white font-extrabold flex items-center justify-center" :class="palById(v.palId).color">{{ initials(palName(v.palId)) }}</span></div>
                 <div class="text-sm min-w-0">
                   <p class="font-bold truncate">{{ palName(v.palId) }} <span class="text-brand-700 text-xs font-extrabold">✓ verificado</span></p>
                   <p class="text-slate-500 truncate">📍 {{ v.local }}</p>
@@ -1234,6 +1598,10 @@ onMounted(function(){ loadFromSupabase(false); })
                 <button @click="cancelRecurrence(v)" class="ml-auto text-xs font-extrabold text-red-600 bg-white border border-red-100 px-3 py-2.5 rounded-lg hover:bg-red-50">Encerrar recorrência</button>
               </div>
 
+              <div v-if="v.status==='aguardando' || v.status==='confirmada'" class="mt-3">
+                <button @click="cancelVisit(v)" class="text-xs font-extrabold text-red-600 bg-red-50 hover:bg-red-100 px-3.5 py-2.5 rounded-lg transition">Cancelar visita</button>
+                <span class="text-xs text-slate-400 ml-2">sem custo até o check-in</span>
+              </div>
               <div v-if="v.status==='concluida'" class="mt-4 pt-4 border-t border-slate-100">
                 <p v-if="v.checkinGeo" class="text-xs text-slate-500 mb-3">📍 Check-in validado por localização{{ v.checkinGeo.real ? ' (GPS)' : '' }} · permanência de <strong class="text-brand-800">{{ fmtDuration(durationOf(v)) }}</strong></p>
                 <template v-if="v.rating">
@@ -1247,7 +1615,7 @@ onMounted(function(){ loadFromSupabase(false); })
                     <p class="text-sm text-brand-900"><strong>↻ Repetir toda {{ weekdayLabel(weekdayOf(v.date)) }} às {{ v.time }} com {{ firstName(palName(v.palId)) }}?</strong><br><span class="text-slate-600">A mesma companhia toda semana, sem precisar agendar de novo — o vínculo da Dona Helena continua.</span></p>
                     <div class="grid sm:grid-cols-2 gap-2 mt-3">
                       <button @click="createRecurrence(v,'semanal')" class="bg-brand-700 hover:bg-brand-800 text-white font-extrabold text-sm py-3 rounded-xl shadow">Criar recorrência semanal</button>
-                      <button @click="createRecurrence(v,'plano')" class="bg-white border-2 border-brand-600 text-brand-800 font-extrabold text-sm py-3 rounded-xl hover:bg-brand-50">Plano Mensal · R$ 360/mês</button>
+                      <button @click="createRecurrence(v,'plano')" class="bg-white border-2 border-brand-600 text-brand-800 font-extrabold text-sm py-3 rounded-xl hover:bg-brand-50">Essencial · {{ money(planMonthlyTotal(planById('essencial'))) }}/mês</button>
                     </div>
                   </div>
                   <p v-else class="text-xs font-bold text-brand-700 mt-3">↻ Recorrência já ativa para {{ weekdayLabel(weekdayOf(v.date)) }} às {{ v.time }} com {{ firstName(palName(v.palId)) }} — a próxima visita da série está na sua lista.</p>
@@ -1257,7 +1625,7 @@ onMounted(function(){ loadFromSupabase(false); })
                 <template v-else>
                   <p class="text-sm font-bold">Como foi a visita?</p>
                   <div class="flex items-center gap-1 mt-1.5">
-                    <button v-for="n in 5" :key="n" type="button" @mouseenter="ratingDraft[v.id]=n" @click="submitRating(v,n)" class="star-btn text-3xl leading-none" :class="(ratingDraft[v.id]||0) >= n ? 'text-amber-500' : 'text-slate-300'" :aria-label="'Avaliar com '+n+' estrelas'">★</button>
+                    <button v-for="n in 5" :key="n" type="button" @mouseenter="ratingDraft[v.id]=n" @mouseleave="ratingDraft[v.id]=v.rating" @click="submitRating(v,n)" class="star-btn text-3xl leading-none" :class="(ratingDraft[v.id]||0) >= n ? 'text-amber-500' : 'text-slate-300'" :aria-label="'Avaliar com '+n+' estrelas'">★</button>
                     <span class="text-xs text-slate-400 ml-2">toque para avaliar</span>
                   </div>
                   <button @click="openReport(v)" class="mt-2.5 text-sm font-bold text-brand-700 underline">Ler o relatório primeiro</button>
@@ -1289,7 +1657,7 @@ onMounted(function(){ loadFromSupabase(false); })
         <h1 class="font-display text-4xl font-bold text-brand-900 mt-1">Sua visita</h1>
         <p class="text-2xl font-semibold mt-3 leading-snug">{{ serviceName(easyVisit.serviceId) }}<br><span class="text-lg text-slate-500 font-medium">{{ fmtWhen(easyVisit) }}</span></p>
         <div class="mt-7 flex flex-col items-center">
-          <div :class="['w-28 h-28 rounded-full text-white font-display font-bold text-4xl flex items-center justify-center ring-8 ring-brand-50', easyPal.color]">{{ initials(easyPal.name) }}</div>
+          <div :class="['relative w-28 h-28 shrink-0', easyPal.photo ? '' : 'rounded-full text-white font-display font-bold text-4xl flex items-center justify-center ring-8 ring-brand-50 '+easyPal.color]"><img v-if="easyPal.photo" :src="easyPal.photo" :alt="easyPal.name" class="w-28 h-28 rounded-full object-cover ring-8 ring-brand-50" @error="easyPal.photo=''"><span v-else class="w-28 h-28 rounded-full text-white font-display font-bold text-4xl flex items-center justify-center ring-8 ring-brand-50" :class="easyPal.color">{{ initials(easyPal.name) }}</span></div>
           <p class="text-3xl font-extrabold mt-3">{{ easyPal.name }}</p>
           <p class="text-lg text-slate-500">vai acompanhar você</p>
           <span class="mt-3 inline-flex text-sm font-extrabold px-3.5 py-2 rounded-full bg-brand-700 text-white">✓ Acompanhante verificado</span>
@@ -1324,6 +1692,7 @@ onMounted(function(){ loadFromSupabase(false); })
             <option v-for="p in approvedPals" :key="p.id" :value="p.id">{{ p.name }} — {{ p.bairro }}</option>
           </select>
         </label>
+        <button @click="toggleAvailability(currentPal)" :class="['w-full md:w-auto md:ml-auto px-5 py-3.5 rounded-xl font-extrabold text-sm shadow transition', isPalOnline(currentPal) ? 'bg-emerald-600 hover:bg-emerald-700 text-white' : 'bg-slate-200 hover:bg-slate-300 text-slate-600']">{{ isPalOnline(currentPal) ? '🟢 Online — recebendo chamados' : '⚪ Offline — pausado' }}</button>
       </div>
 
       <div class="grid sm:grid-cols-3 gap-4 mt-6">
@@ -1345,10 +1714,31 @@ onMounted(function(){ loadFromSupabase(false); })
         </div>
       </div>
 
+      <div class="mt-5 bg-white rounded-[24px] border border-slate-100 shadow-soft p-5 sm:p-6">
+        <div class="flex flex-wrap items-center gap-3">
+          <h2 class="font-display text-xl font-bold text-brand-900">💳 Minha carteira</h2>
+          <span class="ml-auto text-xs font-extrabold bg-brand-50 text-brand-800 px-3 py-1.5 rounded-full">consolidado</span>
+        </div>
+        <div class="grid sm:grid-cols-3 gap-3 mt-4 text-center">
+          <div class="bg-slate-50 rounded-2xl p-4"><p class="text-2xl font-extrabold text-brand-800">{{ money(palWallet.totalReceber) }}</p><p class="text-[11px] font-bold uppercase tracking-wide text-slate-400 mt-1">a receber (visitas + reembolsos aprovados)</p></div>
+          <div class="bg-amber-50 rounded-2xl p-4"><p class="text-2xl font-extrabold text-amber-600">{{ money(palWallet.pendenteAprovacao) }}</p><p class="text-[11px] font-bold uppercase tracking-wide text-slate-400 mt-1">aguardando aprovação da família</p></div>
+          <div class="bg-slate-50 rounded-2xl p-4"><p class="text-2xl font-extrabold text-brand-700">{{ money(palWallet.saldoVisitas) }} <span class="text-sm font-bold text-slate-400">+ {{ money(palWallet.reembAprovado) }}</span></p><p class="text-[11px] font-bold uppercase tracking-wide text-slate-400 mt-1">visitas (75%) · reembolsos (100%)</p></div>
+        </div>
+        <div v-if="palPendingExpenses.length" class="mt-4 space-y-2">
+          <p class="text-xs font-extrabold uppercase tracking-wide text-slate-400">Despesas pendentes de aprovação ({{ palPendingExpenses.length }})</p>
+          <div v-for="(x,i) in palPendingExpenses" :key="x.e.id || i" class="flex flex-wrap items-center gap-2 bg-amber-50 border border-amber-100 rounded-xl px-3.5 py-2.5 text-sm">
+            <span class="font-bold truncate">{{ x.e.desc }}</span><span class="text-slate-400">· {{ serviceName(x.v.serviceId) }}</span><span class="ml-auto font-extrabold text-brand-800">{{ money(x.e.amount) }}</span>
+          </div>
+        </div>
+        <p v-else class="text-sm text-slate-400 mt-3">Nenhuma despesa aguardando aprovação no momento. 🧾</p>
+        <p class="text-xs text-slate-400 mt-3">Em produção, o saque via Pix entra aqui — pagamento fica como próximo passo.</p>
+      </div>
+
       <div class="grid lg:grid-cols-5 gap-6 mt-6 items-start">
         <div class="lg:col-span-2">
           <h2 class="font-display text-2xl font-bold text-brand-900 px-1">📡 Radar de chamados</h2>
           <p class="text-sm text-slate-500 px-1 mt-1">{{ palRadar.length }} pedido(s) aguardando aceite para {{ firstName(currentPal.name) }}.</p>
+          <div v-if="currentPal.checks && currentPal.checks.online===false" class="mt-4 bg-amber-50 border border-amber-200 rounded-2xl px-5 py-4 text-sm text-amber-900">⚪ Você está <strong>offline</strong> — novos chamados ficam pausados. Fique online para receber visitas da região.</div>
           <div class="space-y-4 mt-4">
             <article v-for="v in palRadar" :key="v.id" class="bg-white rounded-[22px] border-2 border-amber-200 shadow-soft p-5 pop">
               <div class="flex flex-wrap items-start justify-between gap-3">
@@ -1369,7 +1759,10 @@ onMounted(function(){ loadFromSupabase(false); })
                   <p class="text-2xl font-extrabold text-brand-700">{{ money(v.payout) }}</p>
                   <p class="text-xs text-slate-400">de {{ money(v.total) }} pagos pela família</p></div>
               </div>
-              <button @click="acceptVisit(v)" class="mt-4 w-full bg-brand-700 hover:bg-brand-800 text-white font-extrabold py-3.5 rounded-xl shadow transition active:scale-[.99]">Aceitar visita</button>
+              <div class="grid grid-cols-[1fr,110px] gap-2 mt-4">
+                <button @click="acceptVisit(v)" class="bg-brand-700 hover:bg-brand-800 text-white font-extrabold py-3.5 rounded-xl shadow transition active:scale-[.99]">Aceitar visita</button>
+                <button @click="declineVisit(v)" class="bg-white border-2 border-red-200 text-red-600 font-extrabold py-3.5 rounded-xl hover:bg-red-50 transition active:scale-[.99]">Recusar</button>
+              </div>
             </article>
             <div v-if="!palRadar.length" class="bg-white rounded-[22px] border border-dashed border-slate-300 p-8 text-center">
               <p class="text-3xl">☕</p>
@@ -1541,6 +1934,10 @@ onMounted(function(){ loadFromSupabase(false); })
               <h2 class="font-display text-xl font-bold text-brand-900">Monitoramento de visitas</h2>
               <span class="text-xs font-bold bg-red-50 text-red-600 px-2.5 py-1 rounded-full">● ao vivo</span>
             </div>
+            <div class="flex flex-wrap gap-2 mt-4">
+              <button v-for="f in adminFilters" :key="f.key" @click="adminFilter=f.key" :class="['text-xs font-extrabold px-3.5 py-2.5 rounded-full transition', adminFilter===f.key ? 'bg-brand-700 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200']">{{ f.label }}</button>
+              <input v-model="adminSearch" placeholder="Buscar cliente, idoso, acompanhante, local..." class="flex-1 min-w-[180px] rounded-full border-2 border-slate-200 px-4 py-2.5 text-sm focus:border-brand-600 focus:outline-none">
+            </div>
             <div class="overflow-x-auto table-scroll min-w-0 max-w-full mt-4 -mx-1 px-1">
               <table class="w-full text-sm min-w-[560px] sm:min-w-[640px]">
                 <thead><tr class="text-left text-[11px] uppercase tracking-wide text-slate-400 border-b border-slate-100">
@@ -1548,16 +1945,50 @@ onMounted(function(){ loadFromSupabase(false); })
                   <th class="py-2.5 pr-3 text-right">Total</th><th class="py-2.5 pr-3 text-right">Taxa 25%</th><th class="py-2.5">Status</th>
                 </tr></thead>
                 <tbody>
-                  <tr v-for="v in visits" :key="v.id" class="border-b border-slate-50 hover:bg-slate-50/70">
+                  <tr v-if="!filteredVisits.length"><td colspan="6" class="py-6 text-center text-slate-400">Nenhuma visita encontrada para este filtro.</td></tr>
+                  <tr v-for="v in filteredVisits" :key="v.id" class="border-b border-slate-50 hover:bg-slate-50/70">
                     <td class="py-3 pr-3"><strong>{{ v.client }}</strong><br><span class="text-slate-400">{{ v.elder }} · {{ fmtDateOnly(v) }}</span></td>
                     <td class="py-3 pr-3">{{ palName(v.palId) }}</td>
                     <td class="py-3 pr-3">{{ serviceName(v.serviceId) }}</td>
                     <td class="py-3 pr-3 text-right font-bold">{{ money(v.total) }}<br><span v-if="expenseSum(v,'aprovada')>0" class="text-xs font-bold text-brand-700">+ {{ money(expenseSum(v,'aprovada')) }} reembolso</span></td>
                     <td class="py-3 pr-3 text-right text-warm-600 font-bold">{{ money(v.fee) }}</td>
-                    <td class="py-3"><span :class="['text-[11px] font-extrabold px-2 py-1 rounded-full whitespace-nowrap', statusPill(v.status).cls]">{{ statusPill(v.status).label }}</span><br><span v-if="v.checkinGeo" class="text-[11px] font-bold text-slate-400">📍 GPS ✓ · {{ fmtDuration(durationOf(v)) }}</span><br><span v-if="v.recurrence" class="text-[11px] font-bold text-brand-700">↻ recorrência semanal</span></td>
+                    <td class="py-3"><span :class="['text-[11px] font-extrabold px-2 py-1 rounded-full whitespace-nowrap', statusPill(v.status).cls]">{{ statusPill(v.status).label }}</span><br><span v-if="v.checkinGeo" class="text-[11px] font-bold text-slate-400">📍 GPS ✓ · {{ fmtDuration(durationOf(v)) }}</span><br><span v-if="v.recurrence" class="text-[11px] font-bold text-brand-700">↻ recorrência semanal</span><br><button v-if="v.status==='aguardando' || v.status==='confirmada'" @click="cancelVisit(v)" class="mt-1 text-[11px] font-extrabold text-red-600 hover:underline">Cancelar visita</button></td>
                   </tr>
                 </tbody>
               </table>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-[24px] border border-slate-100 shadow-soft p-5 sm:p-6">
+            <div class="flex flex-wrap items-center gap-2">
+              <h2 class="font-display text-xl font-bold text-brand-900">Planos oferecidos</h2>
+              <span class="text-xs text-slate-400">valores usados no formulário da família · 25% plataforma / 75% Pal</span>
+            </div>
+            <div class="space-y-3 mt-4">
+              <div v-for="pl in plans" :key="pl.id" class="rounded-2xl border border-slate-100 bg-slate-50/70 p-4">
+                <div class="flex flex-wrap items-center gap-2.5">
+                  <p class="font-extrabold text-brand-900">{{ pl.name }}</p>
+                  <span v-if="planTag(pl)" class="text-[11px] font-extrabold bg-brand-700 text-white px-2.5 py-1 rounded-full">{{ planTag(pl) }}</span>
+                  <span class="ml-auto font-extrabold text-brand-800">{{ pl.visits ? money(planMonthlyTotal(pl)) : money(pl.priceVisita) }} <span class="text-xs font-bold text-slate-400">{{ pl.visits ? pl.unit : '/ visita' }}</span></span>
+                </div>
+                <p class="text-sm text-slate-500 mt-1">{{ pl.desc }}</p>
+                <p class="text-xs text-slate-400 mt-1.5">{{ pl.visits ? (pl.visits+' visitas/mês · '+money(pl.priceVisita)+'/2h · '+money(pl.priceConsulta)+'/3h') : ('2h '+money(pl.priceVisita)+' · consulta 3h '+money(pl.priceConsulta)) }} · receita 25% ≈ {{ money((pl.visits ? planMonthlyTotal(pl) : pl.priceVisita) * 0.25) }}</p>
+                <button @click="startEditPlan(pl)" class="mt-3 text-xs font-extrabold bg-white border border-slate-200 hover:border-brand-600 px-3.5 py-2.5 rounded-xl">✏️ Editar plano</button>
+                <div v-if="editingPlan.id===pl.id" class="mt-3 space-y-2 bg-white border border-brand-100 rounded-xl p-3.5">
+                  <input v-model="editingPlan.name" class="w-full rounded-lg border-2 border-slate-200 px-3 py-2 text-sm font-bold focus:border-brand-600 focus:outline-none" placeholder="Nome do plano">
+                  <textarea v-model="editingPlan.desc" rows="2" class="w-full rounded-lg border-2 border-slate-200 px-3 py-2 text-sm focus:border-brand-600 focus:outline-none resize-none" placeholder="Descrição"></textarea>
+                  <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <label class="block"><span class="text-[11px] font-bold text-slate-400 uppercase">Visita 2h (R$)</span><input v-model="editingPlan.priceVisita" type="number" min="0" step="1" class="mt-1 w-full rounded-lg border-2 border-slate-200 px-3 py-2 text-sm focus:border-brand-600 focus:outline-none"></label>
+                    <label class="block"><span class="text-[11px] font-bold text-slate-400 uppercase">Consulta 3h (R$)</span><input v-model="editingPlan.priceConsulta" type="number" min="0" step="1" class="mt-1 w-full rounded-lg border-2 border-slate-200 px-3 py-2 text-sm focus:border-brand-600 focus:outline-none"></label>
+                    <label class="block"><span class="text-[11px] font-bold text-slate-400 uppercase">Visitas/mês</span><input v-model="editingPlan.visits" type="number" min="0" max="30" class="mt-1 w-full rounded-lg border-2 border-slate-200 px-3 py-2 text-sm focus:border-brand-600 focus:outline-none"></label>
+                    <label class="block"><span class="text-[11px] font-bold text-slate-400 uppercase">Selo</span><input v-model="editingPlan.tag" class="mt-1 w-full rounded-lg border-2 border-slate-200 px-3 py-2 text-sm focus:border-brand-600 focus:outline-none" placeholder="mais escolhido"></label>
+                  </div>
+                  <div class="flex items-center gap-3">
+                    <p class="text-sm">Total mensal: <strong class="text-brand-800">{{ money(planMonthlyTotal(editingPlan)) }}</strong> <span class="text-slate-400 text-xs">(calculado)</span></p>
+                    <button @click="savePlan" class="ml-auto bg-brand-700 hover:bg-brand-800 text-white font-extrabold text-sm px-5 py-3 rounded-xl">Salvar plano</button>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -1572,6 +2003,19 @@ onMounted(function(){ loadFromSupabase(false); })
                 <p class="text-xs text-slate-500 mt-2.5"><strong class="text-slate-700">{{ pt.indications }}</strong> indicações geradas</p>
                 <p class="text-xs text-slate-500 mt-1">{{ partnerStats(pt).usos }} uso(s) do cupom · {{ partnerStats(pt).faltasEvitadas }} falta(s) evitada(s)</p>
                 <button @click="openPartnerReport(pt)" class="mt-3 w-full bg-brand-50 hover:bg-brand-100 text-brand-800 font-bold text-sm py-2.5 rounded-xl transition">📄 Relatório para a clínica</button>
+                <div class="flex gap-2 mt-2">
+                  <button @click="startEditPartner(pt)" class="flex-1 text-xs font-extrabold bg-white border border-slate-200 hover:border-brand-600 py-2.5 rounded-xl">✏️ Editar</button>
+                  <button @click="removePartner(pt)" class="flex-1 text-xs font-extrabold text-red-600 bg-white border border-red-200 hover:bg-red-50 py-2.5 rounded-xl">Remover</button>
+                </div>
+                <div v-if="editingPartner.id===pt.id" class="mt-3 space-y-2 bg-white border border-brand-100 rounded-xl p-3">
+                  <input v-model="editingPartner.name" class="w-full rounded-lg border-2 border-slate-200 px-3 py-2 text-sm focus:border-brand-600 focus:outline-none" placeholder="Nome da clínica">
+                  <input v-model="editingPartner.bairro" class="w-full rounded-lg border-2 border-slate-200 px-3 py-2 text-sm focus:border-brand-600 focus:outline-none" placeholder="Bairro">
+                  <div class="flex gap-2">
+                    <input v-model="editingPartner.coupon" class="flex-1 min-w-0 uppercase rounded-lg border-2 border-slate-200 px-3 py-2 text-sm font-bold focus:border-brand-600 focus:outline-none" placeholder="CUPOM">
+                    <input v-model="editingPartner.pct" type="number" min="0" max="90" class="w-20 rounded-lg border-2 border-slate-200 px-3 py-2 text-sm focus:border-brand-600 focus:outline-none" placeholder="%">
+                  </div>
+                  <button @click="savePartner" class="w-full bg-brand-700 hover:bg-brand-800 text-white font-extrabold text-sm py-2.5 rounded-lg">Salvar parceira</button>
+                </div>
               </div>
             </div>
             <p class="text-xs text-slate-400 mt-3">Cupons usados em um agendamento contam como indicação para a clínica parceira.</p>
@@ -1579,19 +2023,23 @@ onMounted(function(){ loadFromSupabase(false); })
         </div>
 
         <div class="lg:col-span-2 bg-white rounded-[24px] border border-slate-100 shadow-soft p-5 sm:p-6">
-          <h2 class="font-display text-xl font-bold text-brand-900">Trust &amp; Safety</h2>
+          <div class="flex flex-wrap items-center gap-2">
+            <h2 class="font-display text-xl font-bold text-brand-900">Trust &amp; Safety</h2>
+            <button @click="openPalForm" class="ml-auto bg-brand-700 hover:bg-brand-800 text-white font-extrabold text-sm px-4 py-3 rounded-xl shadow">+ Novo acompanhante</button>
+            <button @click="openElderForm('admin')" class="bg-white border-2 border-brand-600 text-brand-800 font-extrabold text-sm px-4 py-3 rounded-xl hover:bg-brand-50">+ Novo idoso</button>
+          </div>
           <p class="text-sm text-slate-500 mt-1">Curadoria de acompanhantes antes de entrarem na plataforma.</p>
           <p class="text-xs bg-brand-50 border border-brand-100 text-brand-800 rounded-xl px-3.5 py-2.5 mt-3">🔒 O perfil do idoso (rotina, casa, contatos) é visível apenas para a família e para o acompanhante da visita — o Admin não acessa o conteúdo.</p>
           <p class="text-xs bg-slate-50 border border-slate-100 text-slate-600 rounded-xl px-3.5 py-2.5 mt-2">👨‍👩‍👧 Conta da Dona Helena: <strong>{{ familyMembers.length }} familiares</strong> ({{ secondaryActiveCount }} secundário(s) ativo(s) acompanhando relatórios e linha do tempo).</p>
           <div class="space-y-4 mt-5">
             <div v-for="p in pals" :key="p.id" class="rounded-2xl border-2 p-4" :class="p.status==='aprovado' ? 'border-slate-100' : 'border-amber-200 bg-amber-50/60'">
               <div class="flex items-center gap-3">
-                <div :class="['w-11 h-11 rounded-full text-white font-extrabold flex items-center justify-center shrink-0', p.color]">{{ initials(p.name) }}</div>
+                <div :class="['relative w-11 h-11 shrink-0', p.photo ? '' : 'rounded-full text-white font-extrabold flex items-center justify-center '+p.color]"><img v-if="p.photo" :src="p.photo" :alt="p.name" class="w-11 h-11 rounded-full object-cover ring-2 ring-white" @error="p.photo=''"><span v-else class="w-11 h-11 rounded-full text-white font-extrabold flex items-center justify-center" :class="p.color">{{ initials(p.name) }}</span></div>
                 <div class="min-w-0">
                   <p class="font-extrabold leading-tight truncate">{{ p.name }}, {{ p.age }}</p>
                   <p class="text-xs text-slate-500">{{ p.bairro }} · ★ {{ p.rating.toFixed(1).replace('.',',') }}</p>
                 </div>
-                <span :class="['ml-auto text-[11px] font-extrabold px-2.5 py-1.5 rounded-full whitespace-nowrap', p.status==='aprovado' ? 'bg-brand-700 text-white' : 'bg-amber-500 text-white']">{{ p.status==='aprovado' ? '✓ Aprovado' : 'Pendente' }}</span>
+                <span :class="['ml-auto text-[11px] font-extrabold px-2.5 py-1.5 rounded-full whitespace-nowrap', palBadgeClass(p)]">{{ palBadgeText(p) }}</span>
               </div>
               <ul class="mt-3.5 space-y-1.5 text-sm">
                 <li v-for="c in checkItems(p)" :key="c.label" class="flex items-center gap-2">
@@ -1599,14 +2047,23 @@ onMounted(function(){ loadFromSupabase(false); })
                   <span :class="c.done ? 'text-slate-700 font-semibold' : 'text-slate-400'">{{ c.label }}</span>
                 </li>
               </ul>
-              <button v-if="p.status!=='aprovado'" @click="approvePal(p)" class="mt-4 w-full bg-brand-700 hover:bg-brand-800 text-white font-extrabold py-3 rounded-xl shadow transition active:scale-[.99]">Aprovar acompanhante</button>
+              <div class="flex flex-wrap gap-2 mt-4">
+                <button v-if="p.status!=='aprovado'" @click="approvePal(p)" class="flex-1 min-w-[150px] bg-brand-700 hover:bg-brand-800 text-white font-extrabold py-3 rounded-xl shadow transition active:scale-[.99]">Aprovar acompanhante</button>
+                <button @click="startEditPal(p)" class="flex-1 min-w-[120px] bg-white border-2 border-slate-200 hover:border-brand-600 font-extrabold py-3 rounded-xl text-sm">✏️ Editar nome/bio</button>
+                <button v-if="p.status==='aprovado'" @click="toggleBlockPal(p)" :class="['flex-1 min-w-[120px] font-extrabold py-3 rounded-xl text-sm transition', p.checks && p.checks.blocked ? 'bg-emerald-600 hover:bg-emerald-700 text-white' : 'bg-red-50 hover:bg-red-100 text-red-600 border border-red-200']">{{ p.checks && p.checks.blocked ? 'Desbloquear' : 'Bloquear' }}</button>
+              </div>
+              <div v-if="editingPal.id===p.id" class="mt-3 space-y-2 bg-white border border-brand-100 rounded-xl p-3">
+                <input v-model="editingPal.name" class="w-full rounded-lg border-2 border-slate-200 px-3 py-2 text-sm focus:border-brand-600 focus:outline-none" placeholder="Nome">
+                <textarea v-model="editingPal.bio" rows="2" class="w-full rounded-lg border-2 border-slate-200 px-3 py-2 text-sm focus:border-brand-600 focus:outline-none resize-none" placeholder="Bio curta"></textarea>
+                <button @click="savePal" class="w-full bg-brand-700 hover:bg-brand-800 text-white font-extrabold text-sm py-2.5 rounded-lg">Salvar acompanhante</button>
+              </div>
               <p v-else class="text-xs text-slate-400 mt-3">Visível para as famílias e no radar de chamados.</p>
             </div>
           </div>
         </div>
       </div>
     </section>
-  </main>
+  </main></div>
 
   <footer class="border-t border-slate-200 bg-white">
     <div class="max-w-7xl mx-auto px-5 py-5 flex flex-col sm:flex-row gap-2 sm:items-center text-sm text-slate-400">
@@ -1627,7 +2084,7 @@ onMounted(function(){ loadFromSupabase(false); })
           <button @click="showReport=false" class="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 font-bold shrink-0">✕</button>
         </div>
         <div class="flex items-center gap-3 mt-5 bg-brand-50 rounded-2xl p-4">
-          <div :class="['w-12 h-12 rounded-full text-white font-extrabold flex items-center justify-center shrink-0', palById(reportVisit.palId).color]">{{ initials(palName(reportVisit.palId)) }}</div>
+          <div :class="['relative w-12 h-12 shrink-0', palById(reportVisit.palId).photo ? '' : 'rounded-full text-white font-extrabold flex items-center justify-center '+palById(reportVisit.palId).color]"><img v-if="palById(reportVisit.palId).photo" :src="palById(reportVisit.palId).photo" :alt="palName(reportVisit.palId)" class="w-12 h-12 rounded-full object-cover ring-2 ring-white" @error="palById(reportVisit.palId).photo=''"><span v-else class="w-12 h-12 rounded-full text-white font-extrabold flex items-center justify-center" :class="palById(reportVisit.palId).color">{{ initials(palName(reportVisit.palId)) }}</span></div>
           <div><p class="font-extrabold">{{ palName(reportVisit.palId) }} <span class="text-brand-700 text-xs">✓ verificado</span></p>
           <p class="text-sm text-slate-500">Check-in às {{ reportVisit.checkinAt || '—' }} · concluiu às {{ reportVisit.concludedAt || '—' }}<br><span v-if="reportVisit.checkinGeo">📍 {{ geoLabel(reportVisit) }} · permanência de <strong>{{ fmtDuration(durationOf(reportVisit)) }}</strong></span></p></div>
         </div>
@@ -1658,7 +2115,7 @@ onMounted(function(){ loadFromSupabase(false); })
         <template v-else-if="viewerIsFamily">
           <p class="font-bold text-sm mt-6">Avaliar esta visita</p>
           <div class="flex gap-1 mt-1.5">
-            <button v-for="n in 5" :key="n" @click="submitRating(reportVisit,n)" class="star-btn text-4xl leading-none" :class="(ratingDraft[reportVisit.id]||0) >= n ? 'text-amber-500' : 'text-slate-300'">★</button>
+            <button v-for="n in 5" :key="n" @mouseenter="ratingDraft[reportVisit.id]=n" @mouseleave="ratingDraft[reportVisit.id]=reportVisit.rating" @click="submitRating(reportVisit,n)" class="star-btn text-4xl leading-none" :class="(ratingDraft[reportVisit.id]||0) >= n ? 'text-amber-500' : 'text-slate-300'">★</button>
           </div>
         </template>
         <button @click="showReport=false" class="mt-6 w-full bg-brand-700 hover:bg-brand-800 text-white font-extrabold py-3.5 rounded-xl">Fechar</button>
@@ -1727,6 +2184,110 @@ onMounted(function(){ loadFromSupabase(false); })
           </p>
         </div>
         <button @click="memberPreview=null" class="mt-5 w-full bg-brand-700 hover:bg-brand-800 text-white font-extrabold py-3.5 rounded-xl">Fechar pré-visualização</button>
+      </div>
+    </div>
+  </div>
+
+  
+  <div v-if="showPalForm" class="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" @click.self="showPalForm=false">
+    <form @submit.prevent="submitPalForm" class="bg-white w-full sm:max-w-2xl rounded-t-[28px] sm:rounded-[28px] shadow-lift max-h-[92dvh] overflow-y-auto slide-up">
+      <div class="p-6 sm:p-7 pb-[env(safe-area-inset-bottom)]">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <p class="text-xs font-extrabold uppercase tracking-wide text-brand-700">Novo cadastro · Admin</p>
+            <h3 class="font-display text-2xl font-bold text-brand-900 mt-1">Cadastrar acompanhante</h3>
+            <p class="text-sm text-slate-500 mt-1">A foto pode ser um link (https…) — se falhar, voltam as iniciais.</p>
+          </div>
+          <button type="button" @click="showPalForm=false" class="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 font-bold shrink-0">✕</button>
+        </div>
+        <div class="flex items-center gap-4 mt-5">
+          <img v-if="palForm.photo" :src="palForm.photo" alt="Prévia" class="w-16 h-16 rounded-full object-cover ring-4 ring-brand-50 shrink-0">
+          <div v-else class="w-16 h-16 rounded-full bg-brand-50 text-brand-700 font-display font-bold text-xl flex items-center justify-center shrink-0">{{ initials(palForm.name || '?') }}</div>
+          <label class="block flex-1"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Foto (URL)</span><input v-model="palForm.photo" placeholder="https://… (opcional)" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 text-sm focus:border-brand-600 focus:outline-none"></label>
+        </div>
+        <div class="grid sm:grid-cols-2 gap-3 mt-4">
+          <label class="block"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Nome completo *</span><input v-model="palForm.name" required placeholder="Ex.: Ana Beatriz Lima" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none"></label>
+          <div class="grid grid-cols-3 gap-2">
+            <label class="block"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Idade</span><input v-model="palForm.age" type="number" min="16" max="90" placeholder="25" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3 py-2.5 focus:border-brand-600 focus:outline-none"></label>
+            <label class="block"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Bairro</span><input v-model="palForm.bairro" placeholder="Centro" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-2.5 py-2.5 focus:border-brand-600 focus:outline-none"></label>
+            <label class="block"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Dist. km</span><input v-model="palForm.distKm" inputmode="decimal" placeholder="2,0" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-2.5 py-2.5 focus:border-brand-600 focus:outline-none"></label>
+          </div>
+          <label class="block"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Telefone/WhatsApp</span><input v-model="palForm.phone" placeholder="(67) 99999-0000" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none"></label>
+          <label class="block"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">E-mail</span><input v-model="palForm.email" type="email" placeholder="nome@email.com" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none"></label>
+          <label class="block sm:col-span-2"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Bio / interesses</span><textarea v-model="palForm.bio" rows="2" placeholder="Ex.: Estudante de Enfermagem · boa com tecnologia e conversas" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none resize-none"></textarea></label>
+          <label class="block"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Cor do avatar (fallback)</span><select v-model="palForm.color" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3 py-2.5 bg-white font-bold focus:border-brand-600 focus:outline-none"><option value="bg-teal-600">Verde-azulado</option><option value="bg-rose-500">Rosa</option><option value="bg-indigo-600">Índigo</option><option value="bg-sky-600">Azul</option><option value="bg-amber-500">Âmbar</option></select></label>
+          <label class="block"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Status inicial</span><select v-model="palForm.status" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3 py-2.5 bg-white font-bold focus:border-brand-600 focus:outline-none"><option value="pendente">Pendente (curadoria)</option><option value="aprovado">Aprovado</option></select></label>
+        </div>
+        <p class="text-xs font-extrabold uppercase tracking-wide text-slate-400 mt-6">Verificação (Trust &amp; Safety)</p>
+        <div class="grid sm:grid-cols-3 gap-2 mt-2">
+          <label class="flex items-center gap-2.5 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-3 cursor-pointer"><input type="checkbox" v-model="palForm.checks.rg" class="w-5 h-5 accent-teal-700"><span class="text-sm font-semibold">RG / CPF verificado</span></label>
+          <label class="flex items-center gap-2.5 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-3 cursor-pointer"><input type="checkbox" v-model="palForm.checks.antecedentes" class="w-5 h-5 accent-teal-700"><span class="text-sm font-semibold">Antecedentes PF/estadual</span></label>
+          <label class="flex items-center gap-2.5 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-3 cursor-pointer"><input type="checkbox" v-model="palForm.checks.entrevista" class="w-5 h-5 accent-teal-700"><span class="text-sm font-semibold">Entrevista em vídeo</span></label>
+        </div>
+        <div class="flex gap-2.5 mt-6">
+          <button type="button" @click="showPalForm=false" class="flex-1 bg-slate-100 hover:bg-slate-200 font-extrabold py-3.5 rounded-xl">Cancelar</button>
+          <button type="submit" class="flex-[2] bg-brand-700 hover:bg-brand-800 text-white font-extrabold py-3.5 rounded-xl shadow">Salvar acompanhante</button>
+        </div>
+      </div>
+    </form>
+  </div>
+
+  <div v-if="showElderForm" class="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" @click.self="showElderForm=false">
+    <form @submit.prevent="submitElderForm" class="bg-white w-full sm:max-w-2xl rounded-t-[28px] sm:rounded-[28px] shadow-lift max-h-[92dvh] overflow-y-auto slide-up">
+      <div class="p-6 sm:p-7 pb-[env(safe-area-inset-bottom)]">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <p class="text-xs font-extrabold uppercase tracking-wide text-brand-700">{{ elderFormSource==='familiar' ? 'Novo cadastro · Familiar' : 'Novo cadastro · Admin' }}</p>
+            <h3 class="font-display text-2xl font-bold text-brand-900 mt-1">Cadastrar idoso</h3>
+            <p class="text-sm text-slate-500 mt-1">Rotina, preferências e casa ficam visíveis só para a família e o acompanhante da visita.</p>
+          </div>
+          <button type="button" @click="showElderForm=false" class="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 font-bold shrink-0">✕</button>
+        </div>
+        <div class="grid sm:grid-cols-[1fr,120px,1fr] gap-3 mt-5">
+          <label class="block"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Nome *</span><input v-model="elderForm.elder" required placeholder="Ex.: Dona Clara" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none"></label>
+          <label class="block"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Idade</span><input v-model="elderForm.age" type="number" min="50" max="110" placeholder="72" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none"></label>
+          <label class="block"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Bairro</span><input v-model="elderForm.bairro" placeholder="Jardim América" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none"></label>
+        </div>
+        <div class="grid sm:grid-cols-2 gap-3 mt-3">
+          <label class="block"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Mobilidade</span><input v-model="elderForm.mobilidade" placeholder="Ex.: Anda bem, ritmo tranquilo" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none"></label>
+          <label class="block"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Rotina</span><input v-model="elderForm.rotina" placeholder="Ex.: Café às 8h · novela das 21h" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none"></label>
+          <label class="block"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Preferências</span><input v-model="elderForm.preferencias" placeholder="Ex.: Adora conversar e jogar dominó" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none"></label>
+          <label class="block"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Cuidados importantes</span><input v-model="elderForm.cuidados" placeholder="Ex.: Não pegar sol · levar documento" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none"></label>
+        </div>
+        <label class="block mt-3"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Casa — informações práticas</span><textarea v-model="elderForm.casa" rows="2" placeholder="Ex.: Chave com a vizinha · caixinha de remédio na cozinha" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none resize-none"></textarea></label>
+        <label class="block mt-3"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Contatos (um por linha: Nome | Telefone)</span><textarea v-model="elderForm.contactsText" rows="3" placeholder="Mariana (filha) | (67) 99999-1234&#10;Clínica Dourados Odontologia | (67) 3422-0000" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none resize-none font-mono text-sm"></textarea></label>
+        <p class="text-xs text-slate-400 mt-1.5">Linhas sem telefone válido são ignoradas. Os contatos viram botões de ligação no perfil.</p>
+        <div class="flex gap-2.5 mt-6">
+          <button type="button" @click="showElderForm=false" class="flex-1 bg-slate-100 hover:bg-slate-200 font-extrabold py-3.5 rounded-xl">Cancelar</button>
+          <button type="submit" class="flex-[2] bg-brand-700 hover:bg-brand-800 text-white font-extrabold py-3.5 rounded-xl shadow">Salvar idoso</button>
+        </div>
+      </div>
+    </form>
+  </div>
+
+<div v-if="showLogin" class="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" @click.self="showLogin=false">
+    <form @submit.prevent="supabaseLogin" class="bg-white w-full sm:max-w-md rounded-t-[28px] sm:rounded-[28px] shadow-lift p-6 slide-up pb-[env(safe-area-inset-bottom)]">
+      <p class="text-3xl">🔐</p>
+      <h3 class="font-display text-2xl font-bold text-brand-900 mt-2">Entrar no Tá Perto</h3>
+      <p class="text-sm text-slate-500 mt-1">Use o <strong>e-mail e a senha</strong> criados no Supabase (Authentication → Users). Sem conta, o app continua em <strong>modo demonstração</strong>.</p>
+      <label class="block mt-5"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">E-mail</span><input v-model="loginForm.email" type="email" required placeholder="voce@exemplo.com" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none"></label>
+      <label class="block mt-3"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Senha</span><input v-model="loginForm.password" type="password" required placeholder="••••••••" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none"></label>
+      <p v-if="loginError" class="text-sm font-semibold text-red-600 mt-3">{{ loginError }}</p>
+      <div class="flex gap-2.5 mt-6">
+        <button type="button" @click="showLogin=false" class="flex-1 bg-slate-100 hover:bg-slate-200 font-extrabold py-3.5 rounded-xl">Cancelar</button>
+        <button type="submit" class="flex-[2] bg-brand-700 hover:bg-brand-800 text-white font-extrabold py-3.5 rounded-xl shadow">Entrar</button>
+      </div>
+    </form>
+  </div>
+
+  <div v-if="showResetConfirm" class="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" @click.self="showResetConfirm=false">
+    <div class="bg-white w-full sm:max-w-md rounded-t-[28px] sm:rounded-[28px] shadow-lift p-6 slide-up pb-[env(safe-area-inset-bottom)]">
+      <p class="text-3xl">↺</p>
+      <h3 class="font-display text-2xl font-bold text-brand-900 mt-2">Resetar a demo?</h3>
+      <p class="text-sm text-slate-600 mt-2 leading-relaxed">Isso apaga as visitas no Supabase e restaura acompanhantes, parceiros, perfis e familiares aos dados iniciais. A ação não pode ser desfeita.</p>
+      <div class="flex gap-2.5 mt-6">
+        <button @click="showResetConfirm=false" class="flex-1 bg-slate-100 hover:bg-slate-200 font-extrabold py-3.5 rounded-xl">Cancelar</button>
+        <button @click="resetDemo" class="flex-1 bg-red-600 hover:bg-red-700 text-white font-extrabold py-3.5 rounded-xl">Sim, resetar</button>
       </div>
     </div>
   </div>
