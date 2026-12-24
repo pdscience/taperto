@@ -1,0 +1,30 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html{scroll-behavior:smooth}
+body{background:#F8FAFC}
+::selection{background:#99f6e4}
+.pill-active{background:#fff;color:#134e4a!important}
+input[type="date"],input[type="time"]{min-height:48px}
+.star-btn{transition:transform .12s ease}
+.star-btn:hover{transform:scale(1.15)}
+@keyframes pop{0%{transform:scale(.96);opacity:.6}100%{transform:scale(1);opacity:1}}
+.pop{animation:pop .22s ease both}
+@keyframes slideUp{from{transform:translateY(14px);opacity:0}to{transform:translateY(0);opacity:1}}
+.slide-up{animation:slideUp .3s ease both}
+.no-scrollbar::-webkit-scrollbar{display:none}
+html,body{overflow-x:clip}
+body{-webkit-text-size-adjust:100%}
+img{max-width:100%}
+button,a{-webkit-tap-highlight-color:transparent}
+.table-scroll{-webkit-overflow-scrolling:touch;scrollbar-width:thin}
+.grid>*{min-width:0}
+@media (max-width:767px){
+  input,select,textarea{font-size:16px}
+}
+@media print{
+  body *{visibility:hidden}
+  #resumo-print,#resumo-print *{visibility:visible}
+  #resumo-print{position:absolute;inset:0 auto auto 0;width:100%;box-shadow:none}
+}

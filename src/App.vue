@@ -287,7 +287,7 @@ function loadPersisted(){
         concluida:   { label:'✓ Concluída', cls:'bg-slate-800 text-white' },
         cancelada:   { label:'Cancelada', cls:'bg-red-50 text-red-600 ring-1 ring-red-100' },
         recusada:    { label:'Recusada', cls:'bg-slate-100 text-slate-500 ring-1 ring-slate-200' },
-      }[st];
+      }[st] || { label: String(st||'—'), cls:'bg-slate-100 text-slate-600' };
     }
     function checkItems(p){
       return [
@@ -1248,7 +1248,7 @@ onMounted(function(){ restoreSession(); loadFromSupabase(false); })
         <div v-if="nextFamiliar" class="relative mt-6 bg-white text-slate-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center gap-3 shadow">
           <span class="text-2xl">📅</span>
           <p class="text-sm"><strong>Próximo compromisso:</strong> {{ serviceName(nextFamiliar.serviceId) }} — {{ fmtWhen(nextFamiliar) }}<br class="sm:hidden"> <span class="text-slate-500">com {{ palName(nextFamiliar.palId) }} · {{ nextFamiliar.local }}</span></p>
-          <span :class="['sm:ml-auto text-xs font-extrabold px-3 py-1.5 rounded-full whitespace-nowrap', statusPill(nextFamiliar.status).cls]">{{ statusPill(nextFamiliar.status).label }}</span>
+          <span :class="['sm:ml-auto text-xs font-extrabold px-3 py-1.5 rounded-full whitespace-nowrap', (statusPill(nextFamiliar.status)||{}).cls||'']">{{ (statusPill(nextFamiliar.status)||{}).label||'' }}</span>
         </div>
       </div>
 
@@ -1542,7 +1542,7 @@ onMounted(function(){ restoreSession(); loadFromSupabase(false); })
                   <p class="font-extrabold leading-snug">{{ serviceName(v.serviceId) }}</p>
                   <p class="text-sm text-slate-500 mt-0.5">{{ fmtWhen(v) }}</p>
                 </div>
-                <span :class="['text-[11px] font-extrabold px-2.5 py-1.5 rounded-full whitespace-nowrap text-center', statusPill(v.status).cls]">{{ statusPill(v.status).label }}</span>
+                <span :class="['text-[11px] font-extrabold px-2.5 py-1.5 rounded-full whitespace-nowrap text-center', (statusPill(v.status)||{}).cls||'']">{{ (statusPill(v.status)||{}).label||'' }}</span>
               </div>
               <div class="flex items-center gap-1.5 mt-4" aria-hidden="true">
                 <template v-for="step in statusSteps" :key="step.id">
@@ -1668,7 +1668,7 @@ onMounted(function(){ restoreSession(); loadFromSupabase(false); })
           <p class="text-lg text-slate-600 mt-3">Confira esse código com o acompanhante <strong>antes de abrir a porta</strong>.</p>
         </div>
         <p class="mt-6 text-2xl">📍 {{ easyVisit.local }}</p>
-        <p class="mt-1 text-lg text-slate-500">{{ statusPill(easyVisit.status).label }}</p>
+        <p class="mt-1 text-lg text-slate-500">{{ (statusPill(easyVisit.status)||{}).label||'' }}</p>
         <div class="grid gap-3 mt-7">
           <a href="tel:+5567999991234" class="block text-center bg-brand-700 hover:bg-brand-800 text-white font-extrabold text-2xl py-5 rounded-2xl shadow-lift">📞 Ligar para Mariana</a>
           <a href="tel:08005550199" class="block text-center bg-slate-800 hover:bg-slate-900 text-white font-extrabold text-2xl py-5 rounded-2xl shadow">🆘 Suporte Tá Perto</a>
@@ -1782,7 +1782,7 @@ onMounted(function(){ restoreSession(); loadFromSupabase(false); })
                   <p class="font-extrabold text-lg leading-snug">{{ serviceName(v.serviceId) }}</p>
                   <p class="text-sm text-slate-500 mt-0.5">{{ fmtWhen(v) }} · {{ serviceDuration(v.serviceId) }}</p>
                 </div>
-                <span :class="['text-[11px] font-extrabold px-2.5 py-1.5 rounded-full', statusPill(v.status).cls]">{{ statusPill(v.status).label }}</span>
+                <span :class="['text-[11px] font-extrabold px-2.5 py-1.5 rounded-full', (statusPill(v.status)||{}).cls||'']">{{ (statusPill(v.status)||{}).label||'' }}</span>
               </div>
               <div class="flex flex-col sm:flex-row gap-4 mt-4">
                 <div class="flex items-center gap-3 sm:w-64 shrink-0">
@@ -1952,7 +1952,7 @@ onMounted(function(){ restoreSession(); loadFromSupabase(false); })
                     <td class="py-3 pr-3">{{ serviceName(v.serviceId) }}</td>
                     <td class="py-3 pr-3 text-right font-bold">{{ money(v.total) }}<br><span v-if="expenseSum(v,'aprovada')>0" class="text-xs font-bold text-brand-700">+ {{ money(expenseSum(v,'aprovada')) }} reembolso</span></td>
                     <td class="py-3 pr-3 text-right text-warm-600 font-bold">{{ money(v.fee) }}</td>
-                    <td class="py-3"><span :class="['text-[11px] font-extrabold px-2 py-1 rounded-full whitespace-nowrap', statusPill(v.status).cls]">{{ statusPill(v.status).label }}</span><br><span v-if="v.checkinGeo" class="text-[11px] font-bold text-slate-400">📍 GPS ✓ · {{ fmtDuration(durationOf(v)) }}</span><br><span v-if="v.recurrence" class="text-[11px] font-bold text-brand-700">↻ recorrência semanal</span><br><button v-if="v.status==='aguardando' || v.status==='confirmada'" @click="cancelVisit(v)" class="mt-1 text-[11px] font-extrabold text-red-600 hover:underline">Cancelar visita</button></td>
+                    <td class="py-3"><span :class="['text-[11px] font-extrabold px-2 py-1 rounded-full whitespace-nowrap', (statusPill(v.status)||{}).cls||'']">{{ (statusPill(v.status)||{}).label||'' }}</span><br><span v-if="v.checkinGeo" class="text-[11px] font-bold text-slate-400">📍 GPS ✓ · {{ fmtDuration(durationOf(v)) }}</span><br><span v-if="v.recurrence" class="text-[11px] font-bold text-brand-700">↻ recorrência semanal</span><br><button v-if="v.status==='aguardando' || v.status==='confirmada'" @click="cancelVisit(v)" class="mt-1 text-[11px] font-extrabold text-red-600 hover:underline">Cancelar visita</button></td>
                   </tr>
                 </tbody>
               </table>
