@@ -1008,19 +1008,19 @@ function loadPersisted(){
     function planById(id){ return plans.find(function(x){ return x.id===id; }) || plans[1]; }
     function planMonthlyTotal(plan){ if(!plan || !plan.visits) return 0; return Math.round(plan.visits * plan.priceVisita * 100)/100; }
     function planTag(plan){ return plan && plan.tag ? plan.tag : ''; }
-    function mapPlanFromDb(r){ return { id:r.id, name:r.name, desc:r.desc||'', priceVisita:Number(r.price_visita||0), priceConsulta:Number(r.price_consulta||0), visits:r.visits||0, unit:r.unit||'', tag:r.tag||'' }; }
-    function mapPlanToDb(pl){ return { id:pl.id, name:pl.name, desc:pl.desc||'', price_visita:pl.priceVisita, price_consulta:pl.priceConsulta, visits:pl.visits||0, unit:pl.unit||'', tag:pl.tag||'' }; }
+    function mapPlanFromDb(r){ return { id:r.id, name:r.name, description:r.description||'', priceVisita:Number(r.price_visita||0), priceConsulta:Number(r.price_consulta||0), visits:r.visits||0, unit:r.unit||'', tag:r.tag||'' }; }
+    function mapPlanToDb(pl){ return { id:pl.id, name:pl.name, description:pl.description||pl.desc||'', price_visita:pl.priceVisita, price_consulta:pl.priceConsulta, visits:pl.visits||0, unit:pl.unit||'', tag:pl.tag||'' }; }
     async function persistPlan(pl){
       if(!supabaseConnected.value || !pl) return;
       try { const { error } = await supabase.from('plans').upsert(mapPlanToDb(pl), { onConflict:'id' }); if(error) console.warn('[sync] plan', error.message); } catch(e){}
     }
     const editingPlan = reactive({ id:null, name:'', desc:'', priceVisita:90, priceConsulta:110, visits:4, unit:'/ mês', tag:'' });
-    function startEditPlan(pl){ editingPlan.id=pl.id; editingPlan.name=pl.name; editingPlan.desc=pl.desc||''; editingPlan.priceVisita=pl.priceVisita; editingPlan.priceConsulta=pl.priceConsulta; editingPlan.visits=pl.visits||0; editingPlan.unit=pl.unit||''; editingPlan.tag=pl.tag||''; }
+    function startEditPlan(pl){ editingPlan.id=pl.id; editingPlan.name=pl.name; editingPlan.desc=pl.description||pl.desc||''; editingPlan.priceVisita=pl.priceVisita; editingPlan.priceConsulta=pl.priceConsulta; editingPlan.visits=pl.visits||0; editingPlan.unit=pl.unit||''; editingPlan.tag=pl.tag||''; }
     function savePlan(){
       const pl = plans.find(function(x){ return x.id===editingPlan.id; });
       if(!pl) return;
       pl.name = editingPlan.name.trim() || pl.name;
-      pl.desc = editingPlan.desc.trim();
+      pl.description = editingPlan.desc.trim(); pl.desc = pl.description;
       pl.priceVisita = Math.max(0, Number(editingPlan.priceVisita)||0);
       pl.priceConsulta = Math.max(0, Number(editingPlan.priceConsulta)||0);
       pl.visits = Math.max(0, Math.floor(Number(editingPlan.visits)||0));
