@@ -223,7 +223,7 @@ function loadPersisted(){
     const showElderForm = ref(false);
     const elderFormSource = ref('admin');
     const palForm = reactive({ name:'', age:'', bairro:'', distKm:'', color:'bg-teal-600', photo:'', bio:'', phone:'', email:'', status:'pendente', checks:{ rg:false, antecedentes:false, entrevista:false } });
-    const elderForm = reactive({ elder:'', age:'', bairro:'', mobilidade:'', rotina:'', preferencias:'', cuidados:'', casa:'', contactsText:'' });
+    const elderForm = reactive({ elder:'', age:'', bairro:'', mobilidade:'', rotina:'', preferencias:'', cuidados:'', casa:'', contactsText:'', photo:'' });
     const loadingData = ref(true);
     const currentViewLabel = computed(()=>{ const v = views.find(x=>x.id===view.value); return v ? (v.icon+' '+v.label) : 'Menu'; });
     function selectView(id){ view.value = id; mobileNavOpen.value = false; saveUiPref(); }
@@ -984,7 +984,7 @@ function loadPersisted(){
 
     function openElderForm(source){
       elderFormSource.value = source || 'admin';
-      elderForm.elder=''; elderForm.age=''; elderForm.bairro=''; elderForm.mobilidade=''; elderForm.rotina=''; elderForm.preferencias=''; elderForm.cuidados=''; elderForm.casa=''; elderForm.contactsText='';
+      elderForm.elder=''; elderForm.age=''; elderForm.bairro=''; elderForm.mobilidade=''; elderForm.rotina=''; elderForm.preferencias=''; elderForm.cuidados=''; elderForm.casa=''; elderForm.contactsText=''; elderForm.photo='';
       showElderForm.value = true;
     }
     async function submitElderForm(){
@@ -994,7 +994,7 @@ function loadPersisted(){
         elder: nome, age: Number(elderForm.age)||70, bairro: elderForm.bairro.trim()||'Dourados',
         mobilidade: elderForm.mobilidade.trim(), rotina: elderForm.rotina.trim(), preferencias: elderForm.preferencias.trim(),
         cuidados: elderForm.cuidados.trim(), casa: elderForm.casa.trim(),
-        contatos: parseContacts(elderForm.contactsText),
+        contatos: parseContacts(elderForm.contactsText), photo: elderForm.photo || '',
       };
       const idx = elders.findIndex(function(e){ return e.elder===novo.elder; });
       if(idx>=0) elders.splice(idx,1,novo); else elders.unshift(novo);
@@ -1040,6 +1040,55 @@ function loadPersisted(){
       return out;
     }
 
+    const PHOTO_BUCKET = 'fotos';
+    function onAvatarFile(ev, opts){
+      const file = ev.target.files && ev.target.files[0];
+      ev.target.value = '';
+      if(!file) return;
+      if(!/^image\//.test(file.type)){ showToast('Envie um arquivo de imagem (PNG/JPG).'); return; }
+      if(file.size > 8*1024*1024){ showToast('Imagem muito grande (máx. 8 MB).'); return; }
+      const reader = new FileReader();
+      reader.onload = function(){
+        const img = new Image();
+        img.onload = async function(){
+          const scale = Math.min(1, 480/Math.max(img.width||480, img.height||480));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.width*scale));
+          canvas.height = Math.max(1, Math.round(img.height*scale));
+          canvas.getContext('2d').drawImage(img,0,0,canvas.width,canvas.height);
+          const blob = await new Promise(function(res){ canvas.toBlob(res,'image/jpeg',0.82); });
+          if(!blob){ showToast('Não consegui preparar a imagem.'); return; }
+          await uploadAvatar(blob, opts);
+        };
+        img.onerror = function(){ showToast('Não consegui ler essa imagem.'); };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    }
+    async function uploadAvatar(blob, opts){
+      opts = opts || {};
+      const kind = opts.kind === 'elder' ? 'idosos' : 'acompanhantes';
+      const safe = String(opts.name||'foto').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-zA-Z0-9]+/g,'-').replace(/^-|-$/g,'').toLowerCase() || 'foto';
+      const path = kind + '/' + safe + '-' + Date.now() + '.jpg';
+      try {
+        const { error } = await supabase.storage.from(PHOTO_BUCKET).upload(path, blob, { contentType:'image/jpeg', upsert:true });
+        if(error) throw error;
+        const url = supabase.storage.from(PHOTO_BUCKET).getPublicUrl(path).data.publicUrl;
+        if(opts.apply) opts.apply(url);
+        showToast('Foto enviada para o Storage ✓');
+        return url;
+      } catch(e){
+        console.warn('[storage] upload falhou', e);
+        showToast('Upload para o Storage falhou (bucket "fotos" criado? rode supabase/storage.sql). Mantive o preview local quando possível.');
+        if(opts.apply) opts.apply('');
+        return '';
+      }
+    }
+    async function submitPalPhoto(p){
+      // salva a foto atual (URL ou upload ja aplicado) no cadastro do acompanhante
+      await persistCompanion(p);
+    }
+
     function approvePal(p){
       p.checks.entrevista = true;
       p.status = 'aprovado';
@@ -1063,7 +1112,7 @@ function mapCompanionToDb(p){ return { id:p.id, name:p.name, age:p.age, bairro:p
 function mapPartnerFromDb(r){ return { id:r.id, name:r.name, bairro:r.bairro, icon:r.icon, coupon:r.coupon, pct:r.pct, indications:r.indications||0 }; }
 function mapPartnerToDb(p){ return { id:p.id, name:p.name, bairro:p.bairro, icon:p.icon, coupon:p.coupon, pct:p.pct, indications:p.indications||0 }; }
 function mapElderFromDb(r){ return { elder:r.elder, age:r.age, bairro:r.bairro, mobilidade:r.mobilidade, rotina:r.rotina, preferencias:r.preferencias, cuidados:r.cuidados, casa:r.casa, contatos:r.contatos||[] }; }
-function mapElderToDb(e){ return { elder:e.elder, age:e.age, bairro:e.bairro, mobilidade:e.mobilidade, rotina:e.rotina, preferencias:e.preferencias, cuidados:e.cuidados, casa:e.casa, contatos:e.contatos||[] }; }
+function mapElderToDb(e){ return { elder:e.elder, age:e.age, bairro:e.bairro, mobilidade:e.mobilidade, rotina:e.rotina, preferencias:e.preferencias, cuidados:e.cuidados, casa:e.casa, contatos:e.contatos||[], photo:e.photo||null }; }
 function mapMemberFromDb(r){ return { id:r.id, name:r.name, relation:r.relation, role:r.role, status:r.status, color:r.color, contact:r.contact, perms:r.perms||{} }; }
 function mapMemberToDb(m){ return { id:m.id, name:m.name, relation:m.relation, role:m.role, status:m.status, color:m.color, contact:m.contact, perms:m.perms||{} }; }
 function mapVisitFromDb(r){
@@ -1768,7 +1817,7 @@ onMounted(function(){ restoreSession(); loadFromSupabase(false); })
               </div>
               <div class="flex flex-col sm:flex-row gap-4 mt-4">
                 <div class="flex items-center gap-3 sm:w-64 shrink-0">
-                  <div class="w-14 h-14 shrink-0 rounded-full bg-warm-100 text-warm-600 font-display font-bold text-2xl flex items-center justify-center">{{ initials(v.elder) }}</div>
+                  <div :class="['relative w-14 h-14 shrink-0', elderProfileOf(v.elder) && elderProfileOf(v.elder).photo ? '' : 'rounded-full bg-warm-100 text-warm-600 font-display font-bold text-2xl flex items-center justify-center']"><img v-if="elderProfileOf(v.elder) && elderProfileOf(v.elder).photo" :src="elderProfileOf(v.elder).photo" :alt="v.elder" class="w-14 h-14 rounded-full object-cover ring-4 ring-brand-50"><span v-else class="w-14 h-14 rounded-full bg-warm-100 text-warm-600 font-display font-bold text-2xl flex items-center justify-center">{{ initials(v.elder) }}</span></div>
                   <div><p class="font-extrabold">{{ v.elder }}, {{ v.elderAge }}</p><p class="text-sm text-slate-500">Família: {{ v.client }}<span v-if="v.client==='Mariana' && secondaryActiveCount>0"> · +{{ secondaryActiveCount }} acompanham os relatórios</span></p></div>
                 </div>
                 <div class="text-sm text-slate-600 space-y-1">
@@ -2185,7 +2234,14 @@ onMounted(function(){ restoreSession(); loadFromSupabase(false); })
         <div class="flex items-center gap-4 mt-5">
           <img v-if="palForm.photo" :src="palForm.photo" alt="Prévia" class="w-16 h-16 rounded-full object-cover ring-4 ring-brand-50 shrink-0">
           <div v-else class="w-16 h-16 rounded-full bg-brand-50 text-brand-700 font-display font-bold text-xl flex items-center justify-center shrink-0">{{ initials(palForm.name || '?') }}</div>
-          <label class="block flex-1"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Foto (URL)</span><input v-model="palForm.photo" placeholder="https://… (opcional)" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 text-sm focus:border-brand-600 focus:outline-none"></label>
+<div class="flex-1 min-w-0">
+            <span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Foto (upload ou URL)</span>
+            <div class="flex flex-wrap gap-2 mt-1">
+              <label class="cursor-pointer bg-brand-700 hover:bg-brand-800 text-white text-sm font-extrabold px-4 py-2.5 rounded-xl">📷 Enviar foto<input type="file" accept="image/*" class="sr-only" @change="onAvatarFile($event, {kind:'pal', name: palForm.name, apply: function(u){ if(u) palForm.photo = u; }})"></label>
+              <input v-model="palForm.photo" placeholder="…ou cole a URL https://" class="flex-1 min-w-[180px] rounded-xl border-2 border-slate-200 px-3.5 py-2.5 text-sm focus:border-brand-600 focus:outline-none">
+            </div>
+            <p class="text-[11px] text-slate-400 mt-1">A imagem é redimensionada e salva no bucket (upload só admin) <code>fotos/acompanhantes</code>.</p>
+          </div>
         </div>
         <div class="grid sm:grid-cols-2 gap-3 mt-4">
           <label class="block"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Nome completo *</span><input v-model="palForm.name" required placeholder="Ex.: Ana Beatriz Lima" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none"></label>
@@ -2225,6 +2281,19 @@ onMounted(function(){ restoreSession(); loadFromSupabase(false); })
           </div>
           <button type="button" @click="showElderForm=false" class="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 font-bold shrink-0">✕</button>
         </div>
+        <div class="flex items-center gap-4 mt-5">
+          <img v-if="elderForm.photo" :src="elderForm.photo" alt="Prévia do idoso" class="w-16 h-16 rounded-full object-cover ring-4 ring-brand-50 shrink-0" @error="elderForm.photo=''">
+          <div v-else class="w-16 h-16 rounded-full bg-amber-100 text-amber-700 font-display font-bold text-xl flex items-center justify-center shrink-0">{{ initials(elderForm.elder || '?') }}</div>
+          <div class="flex-1 min-w-0">
+            <span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Foto do idoso</span>
+            <div class="flex flex-wrap gap-2 mt-1">
+              <label class="cursor-pointer bg-brand-700 hover:bg-brand-800 text-white text-sm font-extrabold px-4 py-2.5 rounded-xl">📷 Enviar foto<input type="file" accept="image/*" class="sr-only" @change="onAvatarFile($event, {kind:'elder', name: elderForm.elder, apply: function(u){ if(u) elderForm.photo = u; }})"></label>
+              <input v-model="elderForm.photo" placeholder="…ou cole a URL https://" class="flex-1 min-w-[180px] rounded-xl border-2 border-slate-200 px-3.5 py-2.5 text-sm focus:border-brand-600 focus:outline-none">
+            </div>
+            <p class="text-[11px] text-slate-400 mt-1">Salva no bucket <code>fotos/idosos</code> e aparece na agenda do acompanhante.</p>
+          </div>
+        </div>
+
         <div class="grid sm:grid-cols-[1fr,120px,1fr] gap-3 mt-5">
           <label class="block"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Nome *</span><input v-model="elderForm.elder" required placeholder="Ex.: Dona Clara" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none"></label>
           <label class="block"><span class="text-xs font-bold text-slate-500 uppercase tracking-wide">Idade</span><input v-model="elderForm.age" type="number" min="50" max="110" placeholder="72" class="mt-1 w-full rounded-xl border-2 border-slate-200 px-3.5 py-2.5 focus:border-brand-600 focus:outline-none"></label>
