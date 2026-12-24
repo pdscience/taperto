@@ -224,7 +224,6 @@ function loadPersisted(){
     const elderFormSource = ref('admin');
     const palForm = reactive({ name:'', age:'', bairro:'', distKm:'', color:'bg-teal-600', photo:'', bio:'', phone:'', email:'', status:'pendente', checks:{ rg:false, antecedentes:false, entrevista:false } });
     const elderForm = reactive({ elder:'', age:'', bairro:'', mobilidade:'', rotina:'', preferencias:'', cuidados:'', casa:'', contactsText:'' });
-    const showResetConfirm = ref(false);
     const loadingData = ref(true);
     const currentViewLabel = computed(()=>{ const v = views.find(x=>x.id===view.value); return v ? (v.icon+' '+v.label) : 'Menu'; });
     function selectView(id){ view.value = id; mobileNavOpen.value = false; saveUiPref(); }
@@ -1054,21 +1053,6 @@ function loadPersisted(){
       try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ visits: visits, pals: pals, partners: partners, elders: elders, familyMembers: familyMembers })); } catch(e){}
     }, { deep:true });
 
-    async function resetDemo(){
-      showResetConfirm.value = false;
-      try { localStorage.removeItem(STORAGE_KEY); } catch(e){}
-      if(supabaseConnected.value){
-        try {
-          await supabase.from('visits').delete().neq('id','__reset__');
-          const sd = seed();
-          for(const p of sd.pals) await supabase.from('companions').upsert(mapCompanionToDb(p),{onConflict:'id'});
-          for(const p of sd.partners) await supabase.from('partners').upsert(mapPartnerToDb(p),{onConflict:'id'});
-          for(const e of sd.elders) await supabase.from('elder_profiles').upsert(mapElderToDb(e),{onConflict:'elder'});
-          for(const m of sd.familyMembers) await supabase.from('family_members').upsert(mapMemberToDb(m),{onConflict:'id'});
-        } catch(e) { console.warn('[reset] supabase', e); }
-      }
-      location.reload();
-    }
 
 
 const supabaseConnected = ref(false)
@@ -1167,7 +1151,6 @@ onMounted(function(){ restoreSession(); loadFromSupabase(false); })
         <span v-if="supabaseConnected" class="text-[11px] font-extrabold bg-emerald-400/20 text-emerald-100 px-3 py-2 rounded-full">☁ Supabase ✓</span>
         <button v-if="!user" @click="showLogin=true" class="text-xs font-bold bg-white/10 hover:bg-white/20 px-3.5 py-2.5 rounded-full">🔐 Entrar</button>
         <button v-else @click="supabaseLogout" class="text-xs font-bold bg-white/10 hover:bg-white/20 px-3.5 py-2.5 rounded-full max-w-full truncate">Sair ({{ user.email }})</button>
-        <button @click="showResetConfirm=true" class="text-xs font-semibold bg-white/10 hover:bg-white/20 px-3.5 py-2.5 rounded-full">↺ Resetar demo</button>
       </div>
     </nav>
   </div>
@@ -1192,7 +1175,6 @@ onMounted(function(){ restoreSession(); loadFromSupabase(false); })
       <button @click="notifPanel=!notifPanel" class="relative w-full flex items-center gap-2 text-sm font-bold bg-white/10 hover:bg-white/20 px-4 py-3 rounded-2xl transition">🔔 Notificações<span v-if="unreadCount" class="ml-auto min-w-[22px] h-[22px] px-1.5 rounded-full bg-warm-500 text-white text-[11px] font-extrabold flex items-center justify-center">{{ unreadCount }}</span></button>
       <button v-if="!user" @click="showLogin=true" class="w-full text-left text-sm font-bold bg-white/10 hover:bg-white/20 px-4 py-3 rounded-2xl transition">🔐 Entrar</button>
       <button v-else @click="supabaseLogout" class="w-full text-left text-sm font-bold bg-white/10 hover:bg-white/20 px-4 py-3 rounded-2xl transition truncate">Sair ({{ user.email }})</button>
-      <button @click="showResetConfirm=true" class="w-full text-left text-xs font-semibold bg-white/10 hover:bg-white/20 px-4 py-3 rounded-2xl transition">↺ Resetar demo</button>
       <p class="text-[11px] text-teal-100/60 px-1 pt-1">Companhia verificada para quem você ama.</p>
     </div>
   </aside>
@@ -2280,17 +2262,6 @@ onMounted(function(){ restoreSession(); loadFromSupabase(false); })
     </form>
   </div>
 
-  <div v-if="showResetConfirm" class="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" @click.self="showResetConfirm=false">
-    <div class="bg-white w-full sm:max-w-md rounded-t-[28px] sm:rounded-[28px] shadow-lift p-6 slide-up pb-[env(safe-area-inset-bottom)]">
-      <p class="text-3xl">↺</p>
-      <h3 class="font-display text-2xl font-bold text-brand-900 mt-2">Resetar a demo?</h3>
-      <p class="text-sm text-slate-600 mt-2 leading-relaxed">Isso apaga as visitas no Supabase e restaura acompanhantes, parceiros, perfis e familiares aos dados iniciais. A ação não pode ser desfeita.</p>
-      <div class="flex gap-2.5 mt-6">
-        <button @click="showResetConfirm=false" class="flex-1 bg-slate-100 hover:bg-slate-200 font-extrabold py-3.5 rounded-xl">Cancelar</button>
-        <button @click="resetDemo" class="flex-1 bg-red-600 hover:bg-red-700 text-white font-extrabold py-3.5 rounded-xl">Sim, resetar</button>
-      </div>
-    </div>
-  </div>
 
   <div v-if="showPartnerReport && reportPartner" class="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" @click.self="showPartnerReport=false">
     <div class="bg-white w-full sm:max-w-lg rounded-t-[28px] sm:rounded-[28px] shadow-lift max-h-[92dvh] overflow-y-auto slide-up pb-[env(safe-area-inset-bottom)]">
